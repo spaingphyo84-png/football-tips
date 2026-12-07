@@ -1,0 +1,138 @@
+import {
+  parseMyanmarOdds,
+  settleBodyHandicap,
+  settleGoalTotal,
+  settlePrediction,
+} from '../src/utils/myanmarOdds';
+
+describe('Myanmar odds normalization', () => {
+  it('parses level "=" as 0/0', () => {
+    expect(parseMyanmarOdds('=')).toEqual({ goalLine: 0, modifierPct: 0 });
+  });
+
+  it('parses minus notation (favorite gives line, loses stake at exact line)', () => {
+    expect(parseMyanmarOdds('1-50')).toEqual({ goalLine: 1, modifierPct: -0.5 });
+    expect(parseMyanmarOdds('1-90')).toEqual({ goalLine: 1, modifierPct: -0.9 });
+    expect(parseMyanmarOdds('1-100')).toEqual({ goalLine: 1, modifierPct: -1 });
+    expect(parseMyanmarOdds('0-50')).toEqual({ goalLine: 0, modifierPct: -0.5 });
+  });
+
+  it('parses plus notation (over wins stake at exact total)', () => {
+    expect(parseMyanmarOdds('2+30')).toEqual({ goalLine: 2, modifierPct: 0.3 });
+    expect(parseMyanmarOdds('3+75')).toEqual({ goalLine: 3, modifierPct: 0.75 });
+  });
+
+  it('rejects invalid notation', () => {
+    expect(parseMyanmarOdds('1.5')).toBeNull();
+    expect(parseMyanmarOdds('abc')).toBeNull();
+    expect(parseMyanmarOdds('1-150')).toBeNull();
+    expect(parseMyanmarOdds('')).toBeNull();
+    expect(parseMyanmarOdds(null)).toBeNull();
+    expect(parseMyanmarOdds(150)).toBeNull();
+  });
+});
+
+describe('Body handicap settlement', () => {
+  it('wins outright when margin exceeds the line', () => {
+    expect(settleBodyHandicap('HOME', 1, -0.5, 2, 0)).toEqual({
+      outcome: 'WIN',
+      profitUnits: 1,
+    });
+  });
+
+  it('loses the full stake when margin is below the line', () => {
+    expect(settleBodyHandicap('HOME', 1, -0.5, 1, 1)).toEqual({
+      outcome: 'LOSS',
+      profitUnits: -1,
+    });
+  });
+
+  it('applies the negative modifier at the exact line', () => {
+    expect(settleBodyHandicap('HOME', 1, -0.5, 2, 1)).toEqual({
+      outcome: 'LOSS',
+      profitUnits: -0.5,
+    });
+  });
+
+  it('applies a positive modifier at the exact line', () => {
+    expect(settleBodyHandicap('AWAY', 1, 0.3, 1, 2)).toEqual({
+      outcome: 'WIN',
+      profitUnits: 0.3,
+    });
+  });
+
+  it('pushes on a level line draw', () => {
+    expect(settleBodyHandicap('HOME', 0, 0, 1, 1)).toEqual({
+      outcome: 'VOID',
+      profitUnits: 0,
+    });
+  });
+});
+
+describe('Goal total settlement', () => {
+  it('over wins outright above the line', () => {
+    expect(settleGoalTotal('OVER', 2, 0.3, 2, 1)).toEqual({
+      outcome: 'WIN',
+      profitUnits: 1,
+    });
+  });
+
+  it('over wins partial stake at the exact total', () => {
+    expect(settleGoalTotal('OVER', 2, 0.3, 1, 1)).toEqual({
+      outcome: 'WIN',
+      profitUnits: 0.3,
+    });
+  });
+
+  it('over loses below the line', () => {
+    expect(settleGoalTotal('OVER', 2, 0.3, 1, 0)).toEqual({
+      outcome: 'LOSS',
+      profitUnits: -1,
+    });
+  });
+
+  it('under loses partial stake at the exact total with a plus modifier', () => {
+    expect(settleGoalTotal('UNDER', 2, 0.3, 1, 1)).toEqual({
+      outcome: 'LOSS',
+      profitUnits: -0.3,
+    });
+  });
+
+  it('under wins below the line', () => {
+    expect(settleGoalTotal('UNDER', 2, 0.3, 1, 0)).toEqual({
+      outcome: 'WIN',
+      profitUnits: 1,
+    });
+  });
+});
+
+describe('settlePrediction routing', () => {
+  const base = {
+    tipType: 'ASIAN_HANDICAP',
+    bodyGoalLine: 1,
+    bodyModifierPct: -0.5,
+    bodySelection: 'HOME',
+    goalGoalLine: null,
+    goalModifierPct: null,
+    goalTotalSide: null,
+  };
+
+  it('routes ASIAN_HANDICAP through the body market', () => {
+    expect(settlePrediction(base, 3, 1)).toEqual({ outcome: 'WIN', profitUnits: 1 });
+  });
+
+  it('routes standard tips through win/loss', () => {
+    expect(
+      settlePrediction({ ...base, tipType: 'HOME_WIN' }, 2, 1)
+    ).toEqual({ outcome: 'WIN', profitUnits: 1 });
+    expect(
+      settlePrediction({ ...base, tipType: 'BTTS_YES' }, 2, 0)
+    ).toEqual({ outcome: 'LOSS', profitUnits: -1 });
+  });
+
+  it('returns VOID for incomplete ASIAN_HANDICAP data', () => {
+    expect(
+      settlePrediction({ ...base, bodySelection: null }, 2, 1)
+    ).toEqual({ outcome: 'VOID', profitUnits: 0 });
+  });
+});

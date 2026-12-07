@@ -1,0 +1,14 @@
+node_modules/
+dist/
+*.log
+
+# SQLite databases
+prisma/*.db
+prisma/*.db-journal
+
+# Uploaded receipts
+uploads/
+
+# Env
+.env
+.env.test

@@ -1,0 +1,32 @@
+import fs from 'fs';
+import path from 'path';
+import multer from 'multer';
+import { env } from '../config/env';
+import { ApiError } from './error';
+
+const uploadRoot = path.resolve(process.cwd(), env.uploadDir);
+fs.mkdirSync(uploadRoot, { recursive: true });
+
+const storage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, uploadRoot),
+  filename: (_req, file, cb) => {
+    const unique = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    cb(null, `${unique}${path.extname(file.originalname)}`);
+  },
+});
+
+export const uploadReceipt = multer({
+  storage,
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (file.mimetype.startsWith('image/')) {
+      cb(null, true);
+      return;
+    }
+    const error: ApiError = new Error('Only image receipt uploads are allowed');
+    error.status = 400;
+    cb(error);
+  },
+});
+
+export { uploadRoot };

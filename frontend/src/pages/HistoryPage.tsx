@@ -1,0 +1,159 @@
+import { useQuery } from '@tanstack/react-query';
+import { api } from '../api/client';
+import type { HistoryPrediction, StatsResult } from '../api/types';
+import { ResultBadge } from '../components/Badge';
+import { ErrorState, Spinner } from '../components/Spinner';
+import { StatsPanel } from '../components/StatsPanel';
+import { useI18n } from '../contexts/I18nContext';
+import { formatDateShort, formatPercent, formatUnits } from '../utils/format';
+
+interface HistoryResponse {
+  predictions: HistoryPrediction[];
+}
+
+export function HistoryPage() {
+  const { t } = useI18n();
+
+  const statsQuery = useQuery({
+    queryKey: ['stats'],
+    queryFn: () => api.get<StatsResult>('/api/predictions/stats'),
+  });
+
+  const historyQuery = useQuery({
+    queryKey: ['history'],
+    queryFn: () => api.get<HistoryResponse>('/api/predictions/history'),
+  });
+
+  const leagueRows = Object.entries(statsQuery.data?.byLeague ?? {}).sort(
+    (a, b) => b[1].settled - a[1].settled
+  );
+
+  return (
+    <div className="container-page space-y-10">
+      <header className="space-y-2">
+        <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">
+          {t('history.title')}
+        </h1>
+        <p className="text-sm text-slate-500 dark:text-slate-400">{t('history.subtitle')}</p>
+      </header>
+
+      {statsQuery.isLoading ? (
+        <div className="flex justify-center py-6">
+          <Spinner />
+        </div>
+      ) : statsQuery.isError || !statsQuery.data ? (
+        <ErrorState
+          message={(statsQuery.error as Error)?.message ?? t('common.error')}
+          onRetry={() => void statsQuery.refetch()}
+        />
+      ) : (
+        <StatsPanel stats={statsQuery.data.overall} />
+      )}
+
+      <section className="space-y-3">
+        <h2 className="text-lg font-bold tracking-tight">{t('history.byLeague')}</h2>
+        {leagueRows.length === 0 ? (
+          <p className="card p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+            {t('common.empty')}
+          </p>
+        ) : (
+          <div className="card overflow-x-auto">
+            <table className="min-w-full text-sm">
+              <thead className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                <tr>
+                  <th className="px-4 py-3 font-semibold">{t('history.league')}</th>
+                  <th className="px-4 py-3 font-semibold">{t('stats.settled')}</th>
+                  <th className="px-4 py-3 font-semibold">{t('stats.wins')}</th>
+                  <th className="px-4 py-3 font-semibold">{t('stats.losses')}</th>
+                  <th className="px-4 py-3 font-semibold">{t('stats.winRate')}</th>
+                  <th className="px-4 py-3 font-semibold">{t('stats.roi')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {leagueRows.map(([league, bucket]) => (
+                  <tr key={league}>
+                    <td className="px-4 py-3 font-medium">{league}</td>
+                    <td className="px-4 py-3">{bucket.settled}</td>
+                    <td className="px-4 py-3 text-brand-600 dark:text-brand-400">{bucket.wins}</td>
+                    <td className="px-4 py-3 text-rose-600 dark:text-rose-400">{bucket.losses}</td>
+                    <td className="px-4 py-3">{formatPercent(bucket.winRate)}</td>
+                    <td className="px-4 py-3">{formatPercent(bucket.roi)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="text-lg font-bold tracking-tight">{t('history.recent')}</h2>
+        {historyQuery.isLoading ? (
+          <div className="flex justify-center py-6">
+            <Spinner />
+          </div>
+        ) : historyQuery.isError ? (
+          <ErrorState
+            message={(historyQuery.error as Error)?.message ?? t('common.error')}
+            onRetry={() => void historyQuery.refetch()}
+          />
+        ) : (historyQuery.data?.predictions.length ?? 0) === 0 ? (
+          <p className="card p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+            {t('history.empty')}
+          </p>
+        ) : (
+          <div className="card overflow-x-auto">
+            <table className="min-w-full text-sm">
+              <thead className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                <tr>
+                  <th className="px-4 py-3 font-semibold">{t('history.date')}</th>
+                  <th className="px-4 py-3 font-semibold">{t('admin.predictions.league')}</th>
+                  <th className="px-4 py-3 font-semibold">Match</th>
+                  <th className="px-4 py-3 font-semibold">{t('history.pick')}</th>
+                  <th className="px-4 py-3 font-semibold">{t('prediction.result')}</th>
+                  <th className="px-4 py-3 font-semibold">{t('prediction.profit')}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {historyQuery.data?.predictions.map((row) => (
+                  <tr key={row.id}>
+                    <td className="whitespace-nowrap px-4 py-3 text-slate-500 dark:text-slate-400">
+                      {formatDateShort(row.publishedAt)}
+                    </td>
+                    <td className="px-4 py-3">{row.match.league}</td>
+                    <td className="px-4 py-3">
+                      <span className="font-medium">{row.match.homeTeam}</span>
+                      <span className="text-slate-400"> vs </span>
+                      <span className="font-medium">{row.match.awayTeam}</span>
+                      {row.match.homeScore != null && row.match.awayScore != null && (
+                        <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold dark:bg-slate-800">
+                          {row.match.homeScore}-{row.match.awayScore}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="font-medium">{row.tip}</div>
+                      {(row.bodyOddsRaw || row.goalTotalRaw) && (
+                        <div className="text-xs text-slate-500 dark:text-slate-400">
+                          {row.bodyOddsRaw ? `${t('prediction.bodyOdds')}: ${row.bodyOddsRaw}` : ''}
+                          {row.bodyOddsRaw && row.goalTotalRaw ? ' · ' : ''}
+                          {row.goalTotalRaw
+                            ? `${t('prediction.goalTotal')}: ${row.goalTotalRaw}`
+                            : ''}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <ResultBadge status={row.resultStatus} />
+                    </td>
+                    <td className="px-4 py-3 font-semibold">{formatUnits(row.profitUnits)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

@@ -1,0 +1,114 @@
+import { NextFunction, Request, Response } from 'express';
+import { verifyToken } from '../lib/jwt';
+import { prisma } from '../lib/prisma';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  role: string;
+  vipExpiresAt: Date | null;
+}
+
+declare global {
+  // eslint-disable-next-line @typescript-eslint/no-namespace
+  namespace Express {
+    interface Request {
+      user?: AuthUser;
+    }
+  }
+}
+
+function extractToken(req: Request): string | null {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) return null;
+  return header.slice('Bearer '.length).trim();
+}
+
+async function loadUserFromToken(token: string): Promise<AuthUser | null> {
+  try {
+    const payload = verifyToken(token);
+    const user = await prisma.user.findUnique({ where: { id: payload.sub } });
+    if (!user) return null;
+    return {
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      vipExpiresAt: user.vipExpiresAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Require a valid JWT. Attaches `req.user`. */
+export async function authenticate(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const token = extractToken(req);
+  if (!token) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+
+  const user = await loadUserFromToken(token);
+  if (!user) {
+    res.status(401).json({ error: 'Invalid or expired token' });
+    return;
+  }
+
+  req.user = user;
+  next();
+}
+
+/** Attach `req.user` when a valid token is present; otherwise continue as guest. */
+export async function optionalAuth(
+  req: Request,
+  _res: Response,
+  next: NextFunction
+): Promise<void> {
+  const token = extractToken(req);
+  if (token) {
+    const user = await loadUserFromToken(token);
+    if (user) req.user = user;
+  }
+  next();
+}
+
+export function isVipActive(
+  user: Pick<AuthUser, 'role' | 'vipExpiresAt'> | undefined
+): boolean {
+  if (!user) return false;
+  if (user.role === 'ADMIN') return true;
+  if (user.role !== 'VIP') return false;
+  return !!user.vipExpiresAt && user.vipExpiresAt.getTime() > Date.now();
+}
+
+/** Allow only the given roles. Admin is not implicitly allowed unless listed. */
+export function requireRole(...roles: string[]) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (!req.user) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (!roles.includes(req.user.role)) {
+      res.status(403).json({ error: 'Insufficient permissions' });
+      return;
+    }
+    next();
+  };
+}
+
+/** Allow active VIP users and admins. */
+export function requireVip(req: Request, res: Response, next: NextFunction): void {
+  if (!req.user) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+  if (!isVipActive(req.user)) {
+    res.status(403).json({ error: 'Active VIP subscription required' });
+    return;
+  }
+  next();
+}
