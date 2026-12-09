@@ -6,9 +6,12 @@
  * percentage modifier applied at the EXACT line (a stake adjustment, not a
  * standard Asian quarter-ball line shift).
  *
- *   "="     -> { goalLine: 0, modifierPct: 0 }      (level; draw = push/void)
- *   "1-50"  -> { goalLine: 1, modifierPct: -0.50 }   (margin = 1 -> favorite loses 50% stake)
- *   "2+30"  -> { goalLine: 2, modifierPct: +0.30 }   (total = 2 -> over wins 30% stake)
+ * Real 555Mix formats (spaces may appear around the sign):
+ *   "="      -> { goalLine: 0, modifierPct: 0 }      (level; draw = push/void)
+ *   "= -85"  -> { goalLine: 0, modifierPct: -0.85 }  (same as "=-85" / "0-85" / "-85")
+ *   "= +30"  -> { goalLine: 0, modifierPct: +0.30 }
+ *   "1 -80"  -> { goalLine: 1, modifierPct: -0.80 }  (same as "1-80")
+ *   "2 +95"  -> { goalLine: 2, modifierPct: +0.95 }
  */
 
 export interface NormalizedMyanmarOdds {
@@ -16,29 +19,34 @@ export interface NormalizedMyanmarOdds {
   modifierPct: number;
 }
 
-export type Outcome = 'WIN' | 'LOSS' | 'PUSH' | 'VOID';
+export type Outcome = 'WIN' | 'HALF_WIN' | 'LOSS' | 'HALF_LOSS' | 'PUSH' | 'VOID';
 
 export interface Settlement {
   outcome: Outcome;
   profitUnits: number;
 }
 
-const ODDS_PATTERN = /^(\d{1,2})([+-])(\d{1,3})$/;
+// Accepts: =, =-85, =+30, -85, +30, 0-85, 1-80, 2+95 (after whitespace stripped)
+const ODDS_PATTERN = /^(=|\d{1,2})?([+-])(\d{1,3})$/;
 
 /**
  * Parse a raw Myanmar odds string into `{ goalLine, modifierPct }`.
+ * All whitespace is stripped before parsing, so "1 -80" / "= -85" are valid.
  * Returns null when the notation is invalid.
  */
 export function parseMyanmarOdds(raw: unknown): NormalizedMyanmarOdds | null {
   if (typeof raw !== 'string') return null;
-  const value = raw.trim();
+  const value = raw.replace(/\s+/g, '').trim();
+  if (!value) return null;
   if (value === '=') return { goalLine: 0, modifierPct: 0 };
 
   const match = ODDS_PATTERN.exec(value);
   if (!match) return null;
 
-  const goalLine = Number(match[1]);
+  const lineToken = match[1];
+  const goalLine = !lineToken || lineToken === '=' ? 0 : Number(lineToken);
   const percent = Number(match[3]);
+  if (!Number.isInteger(goalLine) || goalLine < 0 || goalLine > 99) return null;
   if (!Number.isInteger(percent) || percent < 0 || percent > 100) return null;
 
   const sign = match[2] === '-' ? -1 : 1;
@@ -55,11 +63,31 @@ export function isValidMyanmarOdds(raw: unknown): boolean {
   return parseMyanmarOdds(raw) !== null;
 }
 
+/**
+ * Normalize a raw odds string for storage/display by removing all whitespace.
+ * E.g. "= -85" -> "=-85", "1 -80" -> "1-80", "2 +95" -> "2+95".
+ * Returns an empty string for non-string input.
+ */
+export function cleanMyanmarOddsRaw(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/\s+/g, '').trim();
+}
+
+/**
+ * Normalize a raw odds string only when it is valid; otherwise return null.
+ */
+export function normalizeMyanmarOddsRaw(raw: unknown): string | null {
+  if (!parseMyanmarOdds(raw)) return null;
+  return cleanMyanmarOddsRaw(raw);
+}
+
 function settleAtLine(diff: number, modifierPct: number): Settlement {
   if (diff > 0) return { outcome: 'WIN', profitUnits: 1 };
   if (diff < 0) return { outcome: 'LOSS', profitUnits: -1 };
-  if (modifierPct > 0) return { outcome: 'WIN', profitUnits: modifierPct };
-  if (modifierPct < 0) return { outcome: 'LOSS', profitUnits: modifierPct };
+  if (modifierPct >= 1) return { outcome: 'WIN', profitUnits: modifierPct };
+  if (modifierPct > 0) return { outcome: 'HALF_WIN', profitUnits: modifierPct };
+  if (modifierPct <= -1) return { outcome: 'LOSS', profitUnits: modifierPct };
+  if (modifierPct < 0) return { outcome: 'HALF_LOSS', profitUnits: modifierPct };
   return { outcome: 'VOID', profitUnits: 0 };
 }
 

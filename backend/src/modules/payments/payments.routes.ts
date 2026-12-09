@@ -110,7 +110,11 @@ paymentsRouter.post(
       }),
       prisma.user.update({
         where: { id: payment.userId },
-        data: { role: 'VIP', vipExpiresAt: newExpiry },
+        data: {
+          // Never downgrade an admin who happens to buy/renew a VIP plan.
+          role: payment.user.role === 'ADMIN' ? 'ADMIN' : 'VIP',
+          vipExpiresAt: newExpiry,
+        },
         select: { id: true, email: true, role: true, vipExpiresAt: true },
       }),
     ]);

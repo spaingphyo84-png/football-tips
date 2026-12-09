@@ -10,7 +10,9 @@ receipt upload. Admins publish predictions, settle results, approve payments, an
 - **Backend** (this phase): Node.js + Express + TypeScript, Prisma ORM.
   - SQLite for local development/testing; PostgreSQL for production.
   - Express Validator, CORS, multer, JWT authentication, Jest + Supertest.
-- **AI**: provider-agnostic prediction draft adapter (mock fallback, OpenAI, Anthropic Claude).
+- **AI**: provider-agnostic prediction draft adapter (mock fallback, OpenAI, Anthropic Claude),
+  including vision extraction for 555Mix odds screenshots.
+- **Football data**: football-data.org adapter with a deterministic sample-fixture fallback.
 
 ## 3. Roles & Permissions
 - **Guest**: may browse free teasers only.
@@ -80,6 +82,30 @@ Rules:
   a football-data API adapter seam later.
 - Results: admin records final score; predictions settle to `WIN|LOSS|PUSH|VOID` + `profitUnits`.
 
+### 7.1 Admin match import (time savers)
+**Bulk import from screenshot / text**
+- Admin uploads a 555Mix odds screenshot and/or pastes raw Myanmar odds text.
+- AI vision adapter extracts fixtures (league, teams, kickoff, Body odds, Goal Total odds) when an
+  OpenAI/Anthropic key is configured. Without a key, pasted text uses a deterministic local parser
+  and screenshots return clearly-labelled sample matches for testing.
+- The importer then generates an AI prediction draft per fixture and returns an **editable preview**
+  table. Admin edits any field, ticks rows, and publishes them in one request.
+- Accepted text line formats (`|`, tab, or comma separated):
+  `League | Home vs Away | 2026-12-08 19:00 | 1-50 | 2+30`
+  `League, Home, Away, 2026-12-08 19:00, 1-50, 2+30`
+  `Home vs Away | 20:00 | 1-50 | 2+30`
+  Optional tokens: `Body: 1-50`, `Goal: 2+30`, `HOME`, `AWAY`, `OVER`, `UNDER`.
+  Unlabeled odds are read as Body first, then Goal Total. Missing kickoff defaults to +3 hours;
+  missing Body/Goal side defaults to `HOME`/`OVER` so results can settle later.
+
+**Auto-fetch today's fixtures**
+- Football Data API adapter loads today's upcoming fixtures (football-data.org when
+  `FOOTBALL_API_KEY` is set); otherwise labelled sample fixtures are returned.
+- Admin types only the Myanmar Body/Goal odds inline on chosen fixtures and clicks
+  "AI Predict & Publish". The server generates a draft per fixture and publishes immediately.
+- Both flows reuse the same publishing validation/normalization as manual prediction creation
+  (including ASIAN_HANDICAP requiring Body odds + selection).
+
 ## 8. Track Record
 Public historical log plus stats: total tips, wins, losses, pushes/voids, win rate, ROI,
 monthly breakdown, per-league breakdown. Myanmar notation displayed raw; math uses normalized values.
@@ -90,6 +116,8 @@ monthly breakdown, per-league breakdown. Myanmar notation displayed raw; math us
 
 ## 10. Admin Dashboard
 Full CRUD for users, plans, matches, predictions, payments, results; revenue and stats views.
+Includes an Import tab with the two time-saving flows: screenshot/text bulk import and
+auto-fetched today's fixtures with inline odds + AI predict & publish.
 
 ## 11. i18n & Notifications
 English + Burmese UI (later, frontend). In-app notifications only (no email/SMS in v1).
@@ -101,7 +129,11 @@ Burmese labels: Body (ဘော) / Goal (ဂိုး).
 - Predictions: `GET /api/predictions` (visibility-gated), `GET /api/predictions/:id`,
   `GET /api/predictions/stats`, admin `POST/PATCH/DELETE /api/predictions`,
   `POST /api/predictions/ai-draft` (admin).
-- Matches/results: admin `POST /api/matches`, `PATCH /api/matches/:id/result`.
+- Import (admin): `POST /api/predictions/import/extract` (multipart `image` +/or `text`) →
+  extracted rows with AI drafts; `POST /api/predictions/import/publish` `{ items }` (preview rows);
+  `POST /api/predictions/import/auto-publish` `{ items }` (fixtures + inline odds → AI draft+publish).
+- Matches/results: admin `GET /api/matches`, `GET /api/matches/today`, `POST /api/matches`,
+  `PATCH /api/matches/:id/result`.
 - Payments: `POST /api/payments` (multipart receipt), `GET /api/payments/mine`,
   admin `GET /api/payments`, `POST /api/payments/:id/approve`, `POST /api/payments/:id/reject`.
 - Users: admin `GET /api/users`, `PATCH /api/users/:id/role`.
@@ -114,10 +146,14 @@ Burmese labels: Body (ဘော) / Goal (ဂိုး).
 ## 14. Environment Variables
 `DATABASE_URL`, `JWT_SECRET`, `JWT_EXPIRES_IN`, `PORT`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`,
 `AI_PROVIDER` (`mock|openai|anthropic`), `OPENAI_API_KEY`, `OPENAI_MODEL`,
-`ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `UPLOAD_DIR`.
+`ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL`, `FOOTBALL_PROVIDER` (`football-data|mock`),
+`FOOTBALL_API_KEY`, `FOOTBALL_API_BASE`, `UPLOAD_DIR`.
+Mock/fallback behaviour: no AI key → local text parser or labelled sample screenshot matches;
+no `FOOTBALL_API_KEY` → labelled sample fixtures.
 
 ## 15. Out of Scope / Future
-Automated payment gateways, external football data API, email/SMS notifications, production hosting.
+Automated payment gateways, email/SMS notifications, production hosting. Live football data is
+supported through the adapter; a real key is only required for live fixtures.
 
 ## 16. Milestones
 1. Backend scaffold + Prisma + auth/RBAC + seed admin.

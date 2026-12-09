@@ -3,7 +3,9 @@ import { useI18n } from '../contexts/I18nContext';
 
 const resultStyles: Record<ResultStatus, string> = {
   WIN: 'bg-brand-100 text-brand-700 dark:bg-brand-900/40 dark:text-brand-300',
+  HALF_WIN: 'bg-brand-50 text-brand-700 dark:bg-brand-900/30 dark:text-brand-300',
   LOSS: 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300',
+  HALF_LOSS: 'bg-rose-50 text-rose-700 dark:bg-rose-900/30 dark:text-rose-300',
   PUSH: 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300',
   VOID: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
   PENDING: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',

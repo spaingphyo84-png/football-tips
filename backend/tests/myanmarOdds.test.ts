@@ -1,4 +1,6 @@
 import {
+  cleanMyanmarOddsRaw,
+  normalizeMyanmarOddsRaw,
   parseMyanmarOdds,
   settleBodyHandicap,
   settleGoalTotal,
@@ -8,6 +10,24 @@ import {
 describe('Myanmar odds normalization', () => {
   it('parses level "=" as 0/0', () => {
     expect(parseMyanmarOdds('=')).toEqual({ goalLine: 0, modifierPct: 0 });
+  });
+
+  it('parses 555Mix spaced formats', () => {
+    expect(parseMyanmarOdds('= -85')).toEqual({ goalLine: 0, modifierPct: -0.85 });
+    expect(parseMyanmarOdds('= +30')).toEqual({ goalLine: 0, modifierPct: 0.3 });
+    expect(parseMyanmarOdds('1 -80')).toEqual({ goalLine: 1, modifierPct: -0.8 });
+    expect(parseMyanmarOdds('1 +95')).toEqual({ goalLine: 1, modifierPct: 0.95 });
+    expect(parseMyanmarOdds('2 +95')).toEqual({ goalLine: 2, modifierPct: 0.95 });
+    expect(parseMyanmarOdds('  2   +95  ')).toEqual({ goalLine: 2, modifierPct: 0.95 });
+  });
+
+  it('treats compact, spaced, "=" and bare-sign formats the same', () => {
+    for (const value of ['=-85', '= -85', '0-85', '-85', ' -85 ']) {
+      expect(parseMyanmarOdds(value)).toEqual({ goalLine: 0, modifierPct: -0.85 });
+    }
+    expect(parseMyanmarOdds('=+30')).toEqual(parseMyanmarOdds('= +30'));
+    expect(parseMyanmarOdds('1-80')).toEqual(parseMyanmarOdds('1 -80'));
+    expect(parseMyanmarOdds('2+95')).toEqual(parseMyanmarOdds('2 +95'));
   });
 
   it('parses minus notation (favorite gives line, loses stake at exact line)', () => {
@@ -30,6 +50,16 @@ describe('Myanmar odds normalization', () => {
     expect(parseMyanmarOdds(null)).toBeNull();
     expect(parseMyanmarOdds(150)).toBeNull();
   });
+
+  it('cleans and normalizes raw odds without whitespace', () => {
+    expect(cleanMyanmarOddsRaw('= -85')).toBe('=-85');
+    expect(cleanMyanmarOddsRaw(' 1 -80 ')).toBe('1-80');
+    expect(cleanMyanmarOddsRaw('2  +95')).toBe('2+95');
+    expect(normalizeMyanmarOddsRaw('1 -80')).toBe('1-80');
+    expect(normalizeMyanmarOddsRaw('= -85')).toBe('=-85');
+    expect(normalizeMyanmarOddsRaw('1.5')).toBeNull();
+    expect(normalizeMyanmarOddsRaw('')).toBeNull();
+  });
 });
 
 describe('Body handicap settlement', () => {
@@ -47,16 +77,16 @@ describe('Body handicap settlement', () => {
     });
   });
 
-  it('applies the negative modifier at the exact line', () => {
+  it('applies the negative modifier at the exact line as a half loss', () => {
     expect(settleBodyHandicap('HOME', 1, -0.5, 2, 1)).toEqual({
-      outcome: 'LOSS',
+      outcome: 'HALF_LOSS',
       profitUnits: -0.5,
     });
   });
 
-  it('applies a positive modifier at the exact line', () => {
+  it('applies a positive modifier at the exact line as a half win', () => {
     expect(settleBodyHandicap('AWAY', 1, 0.3, 1, 2)).toEqual({
-      outcome: 'WIN',
+      outcome: 'HALF_WIN',
       profitUnits: 0.3,
     });
   });
@@ -77,9 +107,9 @@ describe('Goal total settlement', () => {
     });
   });
 
-  it('over wins partial stake at the exact total', () => {
+  it('over wins partial stake at the exact total as a half win', () => {
     expect(settleGoalTotal('OVER', 2, 0.3, 1, 1)).toEqual({
-      outcome: 'WIN',
+      outcome: 'HALF_WIN',
       profitUnits: 0.3,
     });
   });
@@ -93,7 +123,7 @@ describe('Goal total settlement', () => {
 
   it('under loses partial stake at the exact total with a plus modifier', () => {
     expect(settleGoalTotal('UNDER', 2, 0.3, 1, 1)).toEqual({
-      outcome: 'LOSS',
+      outcome: 'HALF_LOSS',
       profitUnits: -0.3,
     });
   });

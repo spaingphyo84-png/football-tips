@@ -8,6 +8,7 @@ import { SparklesIcon } from '../../components/icons';
 import { ErrorState, Spinner } from '../../components/Spinner';
 import { useI18n } from '../../contexts/I18nContext';
 import { formatDate, formatDateTimeLocal } from '../../utils/format';
+import { normalizeMyanmarOddsRaw } from '../../utils/myanmarOdds';
 
 const TIP_TYPES: TipType[] = [
   'HOME_WIN',
@@ -29,6 +30,8 @@ interface FormValues {
   tip: string;
   confidence: number;
   analysis: string;
+  predictedScore: string;
+  recommendedPick: string;
   isFree: boolean;
   bodyOddsRaw: string;
   bodySelection: '' | 'HOME' | 'AWAY';
@@ -48,6 +51,8 @@ function emptyValues(): FormValues {
     tip: '',
     confidence: 70,
     analysis: '',
+    predictedScore: '',
+    recommendedPick: '',
     isFree: false,
     bodyOddsRaw: '',
     bodySelection: '',
@@ -80,7 +85,7 @@ export function AdminPredictionsPage() {
 
   const listQuery = useQuery({
     queryKey: ['adminPredictions'],
-    queryFn: () => api.get<PredictionsResponse>('/api/predictions'),
+    queryFn: () => api.get<PredictionsResponse>('/api/predictions?includeArchived=true'),
   });
 
   const invalidateAll = () => {
@@ -99,6 +104,8 @@ export function AdminPredictionsPage() {
         tip: values.tip,
         confidence: Number(values.confidence),
         analysis: values.analysis,
+        predictedScore: values.predictedScore,
+        recommendedPick: values.recommendedPick,
         isFree: values.isFree,
         bodyOddsRaw: values.bodyOddsRaw,
         bodySelection: values.bodySelection,
@@ -149,14 +156,22 @@ export function AdminPredictionsPage() {
       if (!values.league.trim() || !values.homeTeam.trim() || !values.awayTeam.trim()) {
         throw new Error(t('admin.predictions.matchInfo'));
       }
+      const bodyOddsRaw = normalizeMyanmarOddsRaw(values.bodyOddsRaw);
+      if (values.bodyOddsRaw.trim() && !bodyOddsRaw) {
+        throw new Error(t('admin.predictions.invalidBodyOdds'));
+      }
+      const goalTotalRaw = normalizeMyanmarOddsRaw(values.goalTotalRaw);
+      if (values.goalTotalRaw.trim() && !goalTotalRaw) {
+        throw new Error(t('admin.predictions.invalidGoalOdds'));
+      }
       return api.post<{ draft: AiDraft }>('/api/predictions/ai-draft', {
         league: values.league,
         homeTeam: values.homeTeam,
         awayTeam: values.awayTeam,
         kickoff: values.kickoff ? new Date(values.kickoff).toISOString() : undefined,
-        bodyOddsRaw: values.bodyOddsRaw || undefined,
+        bodyOddsRaw: bodyOddsRaw || undefined,
         bodySelection: values.bodySelection || undefined,
-        goalTotalRaw: values.goalTotalRaw || undefined,
+        goalTotalRaw: goalTotalRaw || undefined,
         goalTotalSide: values.goalTotalSide || undefined,
         homeStats: values.homeStats || undefined,
         awayStats: values.awayStats || undefined,
@@ -167,6 +182,8 @@ export function AdminPredictionsPage() {
       setValue('tip', draft.tip);
       setValue('confidence', draft.confidence);
       setValue('analysis', draft.analysis);
+      setValue('predictedScore', draft.predictedScore);
+      setValue('recommendedPick', draft.recommendedPick);
       setMessage(t('admin.predictions.aiDone'));
       setError(null);
     },
@@ -184,8 +201,10 @@ export function AdminPredictionsPage() {
       kickoff: formatDateTimeLocal(prediction.match.kickoff),
       tipType: prediction.tipType,
       tip: prediction.tip ?? '',
-      confidence: prediction.confidence,
+      confidence: prediction.confidence ?? 70,
       analysis: prediction.analysis ?? '',
+      predictedScore: prediction.predictedScore ?? '',
+      recommendedPick: prediction.recommendedPick ?? '',
       isFree: prediction.isFree,
       bodyOddsRaw: prediction.bodyOddsRaw ?? '',
       bodySelection: (prediction.bodySelection ?? '') as '' | 'HOME' | 'AWAY',
@@ -211,8 +230,22 @@ export function AdminPredictionsPage() {
   };
 
   const onSubmit = handleSubmit((values) => {
+    const bodyOddsRaw = normalizeMyanmarOddsRaw(values.bodyOddsRaw);
+    if (values.bodyOddsRaw.trim() && !bodyOddsRaw) {
+      setError(t('admin.predictions.invalidBodyOdds'));
+      return;
+    }
+    const goalTotalRaw = normalizeMyanmarOddsRaw(values.goalTotalRaw);
+    if (values.goalTotalRaw.trim() && !goalTotalRaw) {
+      setError(t('admin.predictions.invalidGoalOdds'));
+      return;
+    }
     setError(null);
-    saveMutation.mutate(values);
+    saveMutation.mutate({
+      ...values,
+      bodyOddsRaw: bodyOddsRaw ?? '',
+      goalTotalRaw: goalTotalRaw ?? '',
+    });
   });
 
   const predictions = listQuery.data?.predictions ?? [];
@@ -286,6 +319,14 @@ export function AdminPredictionsPage() {
             <label className="label">{t('admin.predictions.tip')}</label>
             <input className="input" {...register('tip')} />
           </div>
+          <div>
+            <label className="label">{t('admin.predictions.predictedScore')}</label>
+            <input className="input" placeholder="2 - 1" {...register('predictedScore')} />
+          </div>
+          <div>
+            <label className="label">{t('admin.predictions.recommendedPick')}</label>
+            <input className="input" {...register('recommendedPick')} />
+          </div>
           <div className="sm:col-span-2">
             <label className="label">{t('admin.predictions.analysis')}</label>
             <textarea rows={4} className="input" {...register('analysis')} />
@@ -305,7 +346,7 @@ export function AdminPredictionsPage() {
               <label className="label">{t('admin.predictions.bodyOddsRaw')}</label>
               <input
                 className="input"
-                placeholder="1-50"
+                placeholder="1 -80"
                 {...register('bodyOddsRaw')}
               />
             </div>
@@ -321,7 +362,7 @@ export function AdminPredictionsPage() {
               <label className="label">{t('admin.predictions.goalTotalRaw')}</label>
               <input
                 className="input"
-                placeholder="2+30"
+                placeholder="2 +95"
                 {...register('goalTotalRaw')}
               />
             </div>
@@ -405,6 +446,7 @@ export function AdminPredictionsPage() {
                   <th className="px-4 py-3 font-semibold">Match</th>
                   <th className="px-4 py-3 font-semibold">{t('admin.predictions.tipType')}</th>
                   <th className="px-4 py-3 font-semibold">{t('admin.predictions.tip')}</th>
+                  <th className="px-4 py-3 font-semibold">{t('admin.predictions.predictedScore')}</th>
                   <th className="px-4 py-3 font-semibold">{t('admin.predictions.myanmarOdds')}</th>
                   <th className="px-4 py-3 font-semibold">{t('prediction.confidence')}</th>
                   <th className="px-4 py-3 font-semibold">{t('prediction.result')}</th>
@@ -424,13 +466,19 @@ export function AdminPredictionsPage() {
                     </td>
                     <td className="px-4 py-3">{t(`tipType.${prediction.tipType}`)}</td>
                     <td className="px-4 py-3">
-                      {prediction.tip}
+                      <div>{prediction.tip}</div>
+                      {prediction.recommendedPick && (
+                        <div className="text-xs text-slate-500 dark:text-slate-400">
+                          {prediction.recommendedPick}
+                        </div>
+                      )}
                       {prediction.isFree && (
                         <span className="ml-2 rounded bg-brand-100 px-1.5 py-0.5 text-xs font-semibold text-brand-700 dark:bg-brand-900/40 dark:text-brand-300">
                           {t('prediction.free')}
                         </span>
                       )}
                     </td>
+                    <td className="px-4 py-3 font-semibold">{prediction.predictedScore ?? '—'}</td>
                     <td className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
                       {prediction.bodyOddsRaw ? (
                         <div>

@@ -4,10 +4,39 @@ import { prisma } from '../../lib/prisma';
 import { authenticate, requireRole } from '../../middleware/auth';
 import { handleValidation } from '../../middleware/validate';
 import { settlePrediction } from '../../utils/myanmarOdds';
+import { fetchTodayFixtures } from '../../services/fixtures';
+import { archiveOldMatches, runResultCheck } from '../../services/maintenance';
 
 export const matchesRouter = Router();
 
 matchesRouter.use(authenticate, requireRole('ADMIN'));
+
+matchesRouter.get('/today', async (_req, res) => {
+  const result = await fetchTodayFixtures();
+  res.json(result);
+});
+
+/**
+ * Manual "Clear Old Matches Now": archive every match from a previous
+ * 12:00 PM MMT betting cycle so the Home feed is reset for new uploads.
+ */
+matchesRouter.post('/archive', async (_req, res) => {
+  const summary = await archiveOldMatches();
+  res.json(summary);
+});
+
+/**
+ * Manual "Auto-Check Results Now": fetch recently FINISHED fixtures from
+ * football-data.org, record final scores and settle our predictions.
+ */
+matchesRouter.post('/auto-check', async (_req, res) => {
+  try {
+    const summary = await runResultCheck();
+    res.json(summary);
+  } catch (err) {
+    res.status(502).json({ error: (err as Error).message });
+  }
+});
 
 matchesRouter.get('/', async (_req, res) => {
   const matches = await prisma.match.findMany({
@@ -105,7 +134,7 @@ matchesRouter.patch(
     const [updatedMatch, ...updatedPredictions] = await prisma.$transaction([
       prisma.match.update({
         where: { id: match.id },
-        data: { status: 'FINISHED', homeScore, awayScore },
+        data: { status: 'FINISHED', homeScore, awayScore, finalScore: `${homeScore} - ${awayScore}` },
       }),
       ...updates,
     ]);

@@ -1,0 +1,144 @@
+import { env } from '../config/env';
+
+interface GroqChatOptions {
+  messages: unknown[];
+  temperature?: number;
+  maxTokens?: number;
+  timeoutMs?: number;
+  /** Override the default Groq model for this call. */
+  model?: string;
+  /** Minimal reasoning effort accepted by current Groq models. */
+  reasoningEffort?: 'low' | 'medium' | 'high';
+  /** Force Groq to emit a single valid JSON object (no fenced/markdown output). */
+  responseFormat?: { type: 'json_object' };
+}
+
+const MAX_RETRIES = 3;
+const MAX_RETRY_MS = 60000;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Extract a retry delay hint from the Retry-After header or the error message. */
+function retryHintMs(response: Response, detail: string): number | null {
+  const header = response.headers?.get?.('retry-after');
+  if (header) {
+    const seconds = Number(header);
+    if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000 + 500;
+    const date = Date.parse(header);
+    if (!Number.isNaN(date)) return Math.max(0, date - Date.now()) + 500;
+  }
+
+  const match = /try again in ([\d.]+)\s*(ms|s)?/i.exec(detail);
+  if (match) {
+    const value = Number(match[1]);
+    if (Number.isFinite(value)) {
+      const seconds = match[2]?.toLowerCase() === 'ms' ? value / 1000 : value;
+      return seconds * 1000 + 500;
+    }
+  }
+  return null;
+}
+
+/**
+ * Exponential backoff: ~8s, ~16s, ~30s by default, but never sooner than the
+ * server-provided Retry-After / "try again in Xs" hint.
+ */
+function backoffMs(attempt: number, hint: number | null): number {
+  const exponential = env.ai.groqRetryBaseMs * 2 ** (attempt - 1);
+  return Math.min(MAX_RETRY_MS, Math.max(exponential, hint ?? 0));
+}
+
+function cleanJsonText(content: string): string {
+  return content
+    .replace(/^\uFEFF/, '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+}
+
+function parseJsonContent(content: string): any {
+  const cleaned = cleanJsonText(content);
+  const candidates = [cleaned];
+
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start >= 0 && end > start) candidates.push(cleaned.slice(start, end + 1));
+
+  let lastError: unknown;
+  for (const candidate of candidates) {
+    try {
+      return JSON.parse(candidate);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  const reason = lastError instanceof Error ? lastError.message : String(lastError);
+  const preview = cleaned.length > 180 ? `${cleaned.slice(0, 180)}…` : cleaned;
+  throw new Error(
+    `Groq returned incomplete or invalid JSON (${reason}). Response started with: ${
+      preview || '<empty response>'
+    }`
+  );
+}
+
+/**
+ * Call the Groq chat-completions API and return parsed JSON content.
+ * On HTTP 429 it waits for the Retry-After hint (or ~8s) and retries up to 3 times.
+ */
+export async function groqChatCompletion(options: GroqChatOptions): Promise<any> {
+  if (!env.ai.groqApiKey) throw new Error('GROQ_API_KEY is not configured.');
+
+  const requestBody = JSON.stringify({
+    model: options.model ?? env.ai.groqModel,
+    temperature: options.temperature ?? 0.2,
+    ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}),
+    ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
+    ...(options.responseFormat ? { response_format: options.responseFormat } : {}),
+    messages: options.messages,
+  });
+
+  for (let attempt = 1; attempt <= MAX_RETRIES + 1; attempt += 1) {
+    const response = await fetch(`${env.ai.groqBaseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${env.ai.groqApiKey}`,
+      },
+      body: requestBody,
+      signal: AbortSignal.timeout(options.timeoutMs ?? 60000),
+    });
+
+    const text = await response.text();
+    let data: any = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      // handled below
+    }
+
+    if (response.ok) {
+      const content = data?.choices?.[0]?.message?.content;
+      if (typeof content !== 'string' || !content.trim()) {
+        throw new Error('Groq returned an empty response');
+      }
+      return parseJsonContent(content);
+    }
+
+    const detail =
+      (data && (data.error?.message || data.error || data.message)) || text.slice(0, 300);
+
+    if (response.status === 429 && attempt <= MAX_RETRIES) {
+      const hint = retryHintMs(response, String(detail));
+      await sleep(backoffMs(attempt, hint));
+      continue;
+    }
+
+    throw new Error(`Groq request failed (${response.status}): ${String(detail)}`);
+  }
+
+  throw new Error('Groq request failed after retries');
+}

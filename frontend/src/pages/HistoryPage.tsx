@@ -110,6 +110,7 @@ export function HistoryPage() {
                   <th className="px-4 py-3 font-semibold">{t('admin.predictions.league')}</th>
                   <th className="px-4 py-3 font-semibold">Match</th>
                   <th className="px-4 py-3 font-semibold">{t('history.pick')}</th>
+                  <th className="px-4 py-3 font-semibold">{t('prediction.predictedScore')}</th>
                   <th className="px-4 py-3 font-semibold">{t('prediction.result')}</th>
                   <th className="px-4 py-3 font-semibold">{t('prediction.profit')}</th>
                 </tr>
@@ -132,7 +133,9 @@ export function HistoryPage() {
                       )}
                     </td>
                     <td className="px-4 py-3">
-                      <div className="font-medium">{row.tip}</div>
+                      <div className="font-medium">
+                        {row.tip ?? (row.locked ? t('prediction.locked') : '—')}
+                      </div>
                       {(row.bodyOddsRaw || row.goalTotalRaw) && (
                         <div className="text-xs text-slate-500 dark:text-slate-400">
                           {row.bodyOddsRaw ? `${t('prediction.bodyOdds')}: ${row.bodyOddsRaw}` : ''}
@@ -143,6 +146,7 @@ export function HistoryPage() {
                         </div>
                       )}
                     </td>
+                    <td className="px-4 py-3 font-semibold">{row.predictedScore ?? '—'}</td>
                     <td className="px-4 py-3">
                       <ResultBadge status={row.resultStatus} />
                     </td>

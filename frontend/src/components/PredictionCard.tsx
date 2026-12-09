@@ -66,17 +66,25 @@ export function PredictionCard({
           <span className="font-medium text-slate-600 dark:text-slate-300">
             {t('prediction.confidence')}
           </span>
-          <span className="font-semibold">{prediction.confidence}%</span>
+          <span className="font-semibold">
+            {prediction.confidence != null ? `${prediction.confidence}%` : t('prediction.vip')}
+          </span>
         </div>
         <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
           <div
-            className="h-full rounded-full bg-brand-500"
-            style={{ width: `${Math.max(0, Math.min(100, prediction.confidence))}%` }}
+            className={`h-full rounded-full bg-brand-500 ${locked ? 'blur-sm' : ''}`}
+            style={{
+              width: `${Math.max(0, Math.min(100, prediction.confidence ?? 65))}%`,
+            }}
           />
         </div>
       </div>
 
-      <div className="rounded-xl bg-slate-50 p-4 dark:bg-slate-950/60">
+      <div
+        className={`rounded-xl bg-slate-50 p-4 dark:bg-slate-950/60 ${
+          locked ? 'select-none blur-[2px]' : ''
+        }`}
+      >
         <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
           {t('prediction.tip')}
         </p>
@@ -86,9 +94,24 @@ export function PredictionCard({
             {t('prediction.locked')}
           </p>
         ) : (
-          <p className="mt-1 text-base font-bold text-brand-700 dark:text-brand-400">
-            {prediction.tip}
-          </p>
+          <>
+            <p className="mt-1 text-base font-bold text-brand-700 dark:text-brand-400">
+              {prediction.tip}
+            </p>
+            {'recommendedPick' in prediction && prediction.recommendedPick && (
+              <p className="mt-1 text-sm font-medium text-slate-600 dark:text-slate-300">
+                {prediction.recommendedPick}
+              </p>
+            )}
+            {'predictedScore' in prediction && prediction.predictedScore && (
+              <p className="mt-2 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                {t('prediction.predictedScore')}:{' '}
+                <span className="text-sm font-bold text-slate-700 dark:text-slate-200">
+                  {prediction.predictedScore}
+                </span>
+              </p>
+            )}
+          </>
         )}
       </div>
 

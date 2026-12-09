@@ -1,0 +1,438 @@
+import { adminToken, app, request } from './helpers';
+
+const originalFetch = global.fetch;
+
+afterEach(() => {
+  global.fetch = originalFetch;
+});
+
+function groqResponse(payload: unknown) {
+  return {
+    ok: true,
+    text: async () =>
+      JSON.stringify({
+        choices: [{ message: { content: JSON.stringify(payload) } }],
+      }),
+  } as unknown as Response;
+}
+
+describe('bulk match import (Groq)', () => {
+  it('extracts pasted text with one compact Groq call and builds preview drafts', async () => {
+    const fetchMock = jest.fn();
+    fetchMock.mockResolvedValueOnce(
+      groqResponse({
+        matches: [
+          {
+            league: 'Myanmar National League',
+            homeTeam: 'Shan United',
+            awayTeam: 'Yangon United',
+            kickoff: '2026-12-08T19:00:00+06:30',
+            bodyOdds: '1 -80',
+            goalOdds: '2 +95',
+            analysis: 'Shan United hold the stronger home form at this line.',
+          },
+        ],
+      })
+    );
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const admin = await adminToken();
+    const res = await request(app)
+      .post('/api/predictions/import/extract')
+      .set('Authorization', `Bearer ${admin}`)
+      .send({ text: 'Shan United vs Yangon United 1-80 2+95' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.provider).toBe('groq');
+    expect(res.body.usedFallback).toBe(false);
+    expect(res.body.matches).toHaveLength(1);
+    expect(res.body.matches[0]).toMatchObject({
+      homeTeam: 'Shan United',
+      awayTeam: 'Yangon United',
+      bodyOddsRaw: '1-80',
+      goalTotalRaw: '2+95',
+      tipType: 'ASIAN_HANDICAP',
+      tip: 'Shan United 1-80',
+      analysis: 'Shan United hold the stronger home form at this line.',
+    });
+    // Extraction is a single Groq request (no per-match draft calls).
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toContain('api.groq.com/openai/v1/chat/completions');
+
+    const requestBody = JSON.parse(String(fetchMock.mock.calls[0][1].body));
+    expect(requestBody.model).toBe('qwen/qwen3.8-27b');
+    expect(requestBody.reasoning_effort).toBe('low');
+    expect(requestBody.max_tokens).toBe(900);
+    expect(requestBody.response_format).toEqual({ type: 'json_object' });
+  });
+
+  it('retries a Groq 429 response before succeeding', async () => {
+    const fetchMock = jest.fn();
+    fetchMock.mockResolvedValueOnce({
+      ok: false,
+      status: 429,
+      headers: { get: () => '0' },
+      text: async () =>
+        JSON.stringify({
+          error: {
+            message:
+              'Rate limit reached ... Please try again in 6.72s.',
+          },
+        }),
+    } as unknown as Response);
+    fetchMock.mockResolvedValueOnce(
+      groqResponse({
+        matches: [
+          {
+            league: 'MNL',
+            homeTeam: 'A',
+            awayTeam: 'B',
+            kickoff: '2026-12-08T19:00:00Z',
+            bodyOdds: '= -85',
+            goalOdds: null,
+            analysis: 'Level line with a small stake penalty.',
+          },
+        ],
+      })
+    );
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const admin = await adminToken();
+    const res = await request(app)
+      .post('/api/predictions/import/extract')
+      .set('Authorization', `Bearer ${admin}`)
+      .send({ text: 'A vs B = -85' });
+
+    expect(res.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(res.body.matches[0].bodyOddsRaw).toBe('=-85');
+    expect(res.body.matches[0].analysis).toBe('Level line with a small stake penalty.');
+  });
+
+  it('cleans accidental markdown fences before parsing JSON', async () => {
+    const fetchMock = jest.fn();
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      text: async () =>
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content:
+                  '```json\n{"matches":[{"league":"MNL","homeTeam":"A","awayTeam":"B","kickoff":"2026-12-08T19:00:00Z","bodyOdds":"1 +95","goalOdds":null,"analysis":"Short read."}]}\n```',
+              },
+            },
+          ],
+        }),
+    } as unknown as Response);
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const admin = await adminToken();
+    const res = await request(app)
+      .post('/api/predictions/import/extract')
+      .set('Authorization', `Bearer ${admin}`)
+      .send({ text: 'A vs B 1 +95' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.matches[0].bodyOddsRaw).toBe('1+95');
+  });
+
+  it('returns a readable error when Groq JSON is truncated', async () => {
+    const fetchMock = jest.fn();
+    fetchMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      text: async () =>
+        JSON.stringify({
+          choices: [{ message: { content: '{"matches":[{"league":"A",' } }],
+        }),
+    } as unknown as Response);
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const admin = await adminToken();
+    const res = await request(app)
+      .post('/api/predictions/import/extract')
+      .set('Authorization', `Bearer ${admin}`)
+      .send({ text: 'A vs B' });
+
+    expect(res.status).toBe(502);
+    expect(res.body.error).toContain('incomplete or invalid JSON');
+  });
+
+  it('extracts a screenshot via one compact Groq vision call', async () => {
+    const fetchMock = jest.fn();
+    fetchMock.mockResolvedValueOnce(
+      groqResponse({
+        matches: [
+          {
+            league: 'EPL',
+            homeTeam: 'Arsenal',
+            awayTeam: 'Chelsea',
+            kickoff: '2026-12-08T22:00:00Z',
+            bodyOdds: '0-50',
+            goalOdds: '2+30',
+            analysis: 'Arsenal are favoured but the level line keeps the risk low.',
+          },
+        ],
+      })
+    );
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const admin = await adminToken();
+    const res = await request(app)
+      .post('/api/predictions/import/extract')
+      .set('Authorization', `Bearer ${admin}`)
+      .attach('image', Buffer.from('fake-image-bytes'), {
+        filename: 'odds.png',
+        contentType: 'image/png',
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.body.provider).toBe('groq');
+    expect(res.body.matches[0].homeTeam).toBe('Arsenal');
+    expect(res.body.matches[0].tipType).toBe('ASIAN_HANDICAP');
+    expect(res.body.matches[0].tip).toBe('Arsenal 0-50');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Ensure image payload was sent
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1].body));
+    expect(body.reasoning_effort).toBe('low');
+    expect(body.max_tokens).toBe(900);
+    expect(body.response_format).toEqual({ type: 'json_object' });
+    const content = body.messages[1].content;
+    expect(Array.isArray(content)).toBe(true);
+    expect(content.some((part: any) => part.type === 'image_url')).toBe(true);
+  });
+
+  it('publishes selected preview rows with normalized Myanmar odds', async () => {
+    const admin = await adminToken();
+    const res = await request(app)
+      .post('/api/predictions/import/publish')
+      .set('Authorization', `Bearer ${admin}`)
+      .send({
+        items: [
+          {
+            league: 'MNL',
+            homeTeam: 'A',
+            awayTeam: 'B',
+            kickoff: '2026-12-08T19:00:00Z',
+            tipType: 'ASIAN_HANDICAP',
+            tip: 'A -1',
+            confidence: 70,
+            analysis: 'Reasoning',
+            bodyOddsRaw: '1 -80',
+            bodySelection: 'HOME',
+            goalTotalRaw: '2 +95',
+            goalTotalSide: 'OVER',
+          },
+        ],
+      });
+
+    expect(res.status).toBe(201);
+    expect(res.body.count).toBe(1);
+    expect(res.body.predictions[0].bodyGoalLine).toBe(1);
+    expect(res.body.predictions[0].bodyModifierPct).toBe(-0.8);
+    expect(res.body.predictions[0].bodyOddsRaw).toBe('1-80');
+    expect(res.body.predictions[0].goalGoalLine).toBe(2);
+    expect(res.body.predictions[0].goalTotalRaw).toBe('2+95');
+  });
+
+  it('rejects malformed publish rows', async () => {
+    const admin = await adminToken();
+    const res = await request(app)
+      .post('/api/predictions/import/publish')
+      .set('Authorization', `Bearer ${admin}`)
+      .send({ items: [{ league: 'L', homeTeam: 'A', awayTeam: 'B' }] });
+    expect(res.status).toBe(400);
+  });
+
+  it('forbids non-admins from extracting matches', async () => {
+    const res = await request(app).post('/api/predictions/import/extract').send({ text: 'A vs B' });
+    expect(res.status).toBe(401);
+  });
+});
+
+describe("today's fixtures and auto-publish (football-data.org + Groq)", () => {
+  it('returns real fixtures from football-data.org for today and tomorrow', async () => {
+    const now = new Date();
+    const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      text: async () =>
+        JSON.stringify({
+          matches: [
+            {
+              id: 123,
+              utcDate: tomorrow,
+              status: 'SCHEDULED',
+              competition: { name: 'Premier League' },
+              homeTeam: { name: 'Arsenal' },
+              awayTeam: { name: 'Chelsea' },
+            },
+            {
+              id: 124,
+              utcDate: '2020-01-01T00:00:00Z',
+              status: 'FINISHED',
+              competition: { name: 'Old' },
+              homeTeam: { name: 'X' },
+              awayTeam: { name: 'Y' },
+            },
+          ],
+        }),
+    }) as unknown as typeof fetch;
+
+    const admin = await adminToken();
+    const res = await request(app)
+      .get('/api/matches/today')
+      .set('Authorization', `Bearer ${admin}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.provider).toBe('football-data.org');
+    expect(res.body.usedFallback).toBe(false);
+    expect(res.body.fixtures).toHaveLength(1);
+    expect(res.body.fixtures[0]).toMatchObject({
+      externalId: '123',
+      league: 'Premier League',
+      homeTeam: 'Arsenal',
+      awayTeam: 'Chelsea',
+    });
+
+    const fetchMock = global.fetch as jest.Mock;
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toContain('api.football-data.org/v4/matches?dateFrom=');
+    expect(String(url)).toContain('dateTo=');
+    expect(init.headers['X-Auth-Token']).toBe('test-football-key');
+  });
+
+  it('auto-generates a draft with the prediction model and publishes a fixture', async () => {
+    global.fetch = jest.fn().mockResolvedValue(
+      groqResponse({
+        tipType: 'ASIAN_HANDICAP',
+        tip: 'Arsenal -0.5',
+        confidence: 74,
+        analysis: 'အိမ်ကွင်း အားသာချက်ရှိသည်။',
+        predictedScore: '2 - 1',
+        recommendedPick: 'အာဆင်နယ် -0.5 ရွေးပါ',
+      })
+    ) as unknown as typeof fetch;
+
+    const admin = await adminToken();
+    const res = await request(app)
+      .post('/api/predictions/import/auto-publish')
+      .set('Authorization', `Bearer ${admin}`)
+      .send({
+        items: [
+          {
+            league: 'Premier League',
+            homeTeam: 'Arsenal',
+            awayTeam: 'Chelsea',
+            kickoff: '2026-12-08T20:00:00Z',
+            bodyOddsRaw: '0-50',
+            bodySelection: 'HOME',
+            goalTotalRaw: '2+30',
+            goalTotalSide: 'OVER',
+          },
+        ],
+      });
+
+    expect(res.status).toBe(201);
+    expect(res.body.count).toBe(1);
+    expect(res.body.predictions[0].tip).toBe('Arsenal -0.5');
+    expect(res.body.predictions[0].bodyGoalLine).toBe(0);
+    expect(res.body.predictions[0].goalGoalLine).toBe(2);
+    expect(res.body.predictions[0].predictedScore).toBe('2 - 1');
+    expect(res.body.predictions[0].recommendedPick).toBe('အာဆင်နယ် -0.5 ရွေးပါ');
+
+    const fetchMock = global.fetch as jest.Mock;
+    expect(String(fetchMock.mock.calls[0][0])).toContain('api.groq.com/openai/v1/chat/completions');
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1].body));
+    expect(body.model).toBe('openai/gpt-oss-120b');
+    expect(body.max_tokens).toBe(800);
+    expect(body.response_format).toEqual({ type: 'json_object' });
+  });
+
+  it('tags the first three auto-published picks as free and the rest VIP', async () => {
+    global.fetch = jest.fn().mockResolvedValue(
+      groqResponse({
+        tipType: 'HOME_WIN',
+        tip: 'Home win',
+        confidence: 66,
+        analysis: 'အိမ်ကွင်း အားသာချက်။',
+        predictedScore: '2 - 0',
+        recommendedPick: 'အိမ်ကွင်းကို ရွေးပါ',
+      })
+    ) as unknown as typeof fetch;
+
+    const admin = await adminToken();
+    const stamp = Date.now();
+    const items = Array.from({ length: 4 }, (_, index) => ({
+      league: `Gating League ${stamp}`,
+      homeTeam: `Home ${index} ${stamp}`,
+      awayTeam: `Away ${index} ${stamp}`,
+      kickoff: '2026-12-10T20:00:00Z',
+      bodyOddsRaw: '0-50',
+      bodySelection: 'HOME',
+    }));
+
+    const res = await request(app)
+      .post('/api/predictions/import/auto-publish')
+      .set('Authorization', `Bearer ${admin}`)
+      .send({ items });
+
+    expect(res.status).toBe(201);
+    expect(res.body.count).toBe(4);
+    expect(res.body.predictions.map((p: any) => p.isFree)).toEqual([
+      true,
+      true,
+      true,
+      false,
+    ]);
+
+    const publicRes = await request(app).get('/api/predictions');
+    const published = publicRes.body.predictions.filter((p: any) =>
+      p.match.league === `Gating League ${stamp}`
+    );
+    expect(published).toHaveLength(4);
+    const vip = published.find((p: any) => !p.isFree);
+    expect(vip.locked).toBe(true);
+    expect(vip.tip).toBeNull();
+    expect(vip.analysis).toBeNull();
+    expect(vip.recommendedPick).toBeNull();
+    expect(vip.predictedScore).toBeNull();
+  });
+
+  it('rejects fixtures without odds or with invalid odds', async () => {
+    const admin = await adminToken();
+    const missing = await request(app)
+      .post('/api/predictions/import/auto-publish')
+      .set('Authorization', `Bearer ${admin}`)
+      .send({
+        items: [{ league: 'L', homeTeam: 'A', awayTeam: 'B', kickoff: '2026-12-08T20:00:00Z' }],
+      });
+    expect(missing.status).toBe(400);
+
+    const invalid = await request(app)
+      .post('/api/predictions/import/auto-publish')
+      .set('Authorization', `Bearer ${admin}`)
+      .send({
+        items: [
+          {
+            league: 'L',
+            homeTeam: 'A',
+            awayTeam: 'B',
+            kickoff: '2026-12-08T20:00:00Z',
+            bodyOddsRaw: '1.5',
+          },
+        ],
+      });
+    expect(invalid.status).toBe(400);
+  });
+
+  it('forbids unauthenticated fixture requests', async () => {
+    const res = await request(app).get('/api/matches/today');
+    expect(res.status).toBe(401);
+  });
+});

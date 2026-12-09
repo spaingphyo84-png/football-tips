@@ -100,7 +100,7 @@ describe('Predictions CRUD, settlement and stats', () => {
     const handicapAfter = await request(app)
       .get(`/api/predictions/${handicap.id}`)
       .set('Authorization', `Bearer ${admin}`);
-    expect(handicapAfter.body.prediction.resultStatus).toBe('LOSS');
+    expect(handicapAfter.body.prediction.resultStatus).toBe('HALF_LOSS');
     expect(handicapAfter.body.prediction.profitUnits).toBe(-0.5);
 
     const homeWinAfter = await request(app)
@@ -113,7 +113,7 @@ describe('Predictions CRUD, settlement and stats', () => {
     expect(history.status).toBe(200);
     const historyRow = history.body.predictions.find((p: any) => p.id === handicap.id);
     expect(historyRow).toBeTruthy();
-    expect(historyRow.resultStatus).toBe('LOSS');
+    expect(historyRow.resultStatus).toBe('HALF_LOSS');
     expect(historyRow.profitUnits).toBe(-0.5);
     expect(historyRow.analysis).toBeUndefined();
 

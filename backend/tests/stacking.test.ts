@@ -93,6 +93,28 @@ describe('Manual payment approval & stacking renewals', () => {
     expect(new Date(me.body.user.vipExpiresAt).getTime()).toBe(secondExpiry);
   });
 
+  it('keeps the ADMIN role while extending VIP expiry for admin payments', async () => {
+    const before = Date.now();
+    const payment = await submitPayment(admin, weeklyPlan.id, weeklyPlan.priceMMK);
+    expect(payment.status).toBe(201);
+
+    const approve = await request(app)
+      .post(`/api/payments/${payment.body.payment.id}/approve`)
+      .set('Authorization', `Bearer ${admin}`);
+    expect(approve.status).toBe(200);
+    expect(approve.body.user.role).toBe('ADMIN');
+
+    const expiry = new Date(approve.body.user.vipExpiresAt).getTime();
+    expect(expiry).toBeGreaterThanOrEqual(before + 7 * DAY_MS - 5000);
+    expect(expiry).toBeLessThanOrEqual(Date.now() + 7 * DAY_MS + 5000);
+
+    const me = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${admin}`);
+    expect(me.body.user.role).toBe('ADMIN');
+    expect(new Date(me.body.user.vipExpiresAt).getTime()).toBe(expiry);
+  });
+
   it('does not activate VIP or change expiry when a payment is rejected', async () => {
     const { token } = await registerUser();
 

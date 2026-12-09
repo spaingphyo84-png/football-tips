@@ -12,6 +12,13 @@ const linkClass = ({ isActive }: { isActive: boolean }) =>
       : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
   }`;
 
+const adminLinkClass = ({ isActive }: { isActive: boolean }) =>
+  `rounded-lg px-3 py-2 text-sm font-bold transition ${
+    isActive
+      ? 'bg-amber-500 text-white shadow-sm'
+      : 'bg-amber-100 text-amber-800 hover:bg-amber-200 dark:bg-amber-900/40 dark:text-amber-300 dark:hover:bg-amber-900/60'
+  }`;
+
 export function Navbar() {
   const { t, language, toggleLanguage } = useI18n();
   const { theme, toggleTheme } = useTheme();
@@ -50,7 +57,7 @@ export function Navbar() {
             </NavLink>
           ))}
           {isAdmin && (
-            <NavLink to="/admin" className={linkClass}>
+            <NavLink to="/admin" className={adminLinkClass}>
               {t('nav.dashboard')}
             </NavLink>
           )}
@@ -126,7 +133,7 @@ export function Navbar() {
               </NavLink>
             ))}
             {isAdmin && (
-              <NavLink to="/admin" className={linkClass} onClick={close}>
+              <NavLink to="/admin" className={adminLinkClass} onClick={close}>
                 {t('nav.dashboard')}
               </NavLink>
             )}

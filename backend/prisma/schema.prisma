@@ -72,10 +72,17 @@ model Match {
   status    String   @default("SCHEDULED")
   homeScore Int?
   awayScore Int?
+  // Human-readable result recorded by the auto-check job (e.g. "2 - 1").
+  finalScore String?
+  // Set when the 12:00 PM MMT daily cycle archives this match off the Home feed.
+  archivedAt DateTime?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   predictions Prediction[]
+
+  @@index([archivedAt])
+  @@index([kickoff])
 }
 
 model Prediction {
@@ -86,6 +93,9 @@ model Prediction {
   tip      String
   confidence Int
   analysis String
+  // AI-predicted final score (e.g. "2 - 1") and recommended pick summary.
+  predictedScore   String?
+  recommendedPick  String?
   isFree   Boolean   @default(false)
   publishedAt DateTime @default(now())
 
@@ -103,7 +113,7 @@ model Prediction {
   // "OVER" | "UNDER"
   goalTotalSide   String?
 
-  // "PENDING" | "WIN" | "LOSS" | "PUSH" | "VOID"
+  // "PENDING" | "WIN" | "HALF_WIN" | "LOSS" | "HALF_LOSS" | "PUSH" | "VOID"
   resultStatus String    @default("PENDING")
   profitUnits  Float?
   createdAt    DateTime  @default(now())

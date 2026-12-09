@@ -8,6 +8,7 @@ import { LoginPage } from './pages/LoginPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { SubscribePage } from './pages/SubscribePage';
+import { AdminImportPage } from './pages/admin/AdminImportPage';
 import { AdminLayout } from './pages/admin/AdminLayout';
 import { AdminMatchesPage } from './pages/admin/AdminMatchesPage';
 import { AdminOverviewPage } from './pages/admin/AdminOverviewPage';
@@ -49,6 +50,7 @@ export default function App() {
         >
           <Route index element={<AdminOverviewPage />} />
           <Route path="predictions" element={<AdminPredictionsPage />} />
+          <Route path="import" element={<AdminImportPage />} />
           <Route path="matches" element={<AdminMatchesPage />} />
           <Route path="payments" element={<AdminPaymentsPage />} />
           <Route path="users" element={<AdminUsersPage />} />

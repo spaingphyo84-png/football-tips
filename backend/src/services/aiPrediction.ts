@@ -1,4 +1,5 @@
 import { env } from '../config/env';
+import { groqChatCompletion } from '../utils/groq';
 import { parseMyanmarOdds, NormalizedMyanmarOdds } from '../utils/myanmarOdds';
 
 export interface AiDraftInput {
@@ -19,12 +20,16 @@ export interface AiDraft {
   tip: string;
   confidence: number;
   analysis: string;
+  predictedScore: string;
+  recommendedPick: string;
   provider: string;
   normalized: {
     body: NormalizedMyanmarOdds | null;
     goalTotal: NormalizedMyanmarOdds | null;
   };
 }
+
+const PREDICTION_MAX_TOKENS = 800;
 
 const TIP_TYPES = [
   'HOME_WIN',
@@ -38,24 +43,36 @@ const TIP_TYPES = [
 ];
 
 const SYSTEM_PROMPT = `You are a football prediction analyst for a Myanmar tips platform.
-You MUST understand Myanmar odds notation used for Body (Asian handicap) and Goal Total markets:
+You MUST understand Myanmar odds notation used for Body (Asian handicap) and Goal Total markets.
+Whitespace around the sign is ignored, and "=" is an optional stand-in for goal line 0:
+- "= " or "=" means level / 0 handicap (a draw is a push/void).
+- "= -85", "=-85", "0-85" or "-85" means goal line 0 with a -85% exact-line modifier.
+- "= +30" or "=+30" means goal line 0 with a +30% exact-line modifier.
+- "1 -80" or "1-80" means goal line 1 with a -80% exact-line modifier.
+- "1 +95" or "1+95" means goal line 1 with a +95% exact-line modifier.
+- "2 +95" or "2+95" means goal line 2 with a +95% exact-line modifier.
 - The integer before "-" or "+" is the goal line (0, 1, 2, 3...).
 - "-" means a MINUS percentage modifier applied at the exact line: e.g. "1-50" = goal line 1;
   if the margin equals 1 goal the favorite LOSES 50% of the stake.
 - "+" means a PLUS percentage modifier applied at the exact line: e.g. "2+30" = goal line 2;
   if the margin/total equals 2 goals the favorite/over WINS 30% of the stake.
-- "=" means level / 0 handicap (a draw is a push/void).
 The modifier percentage is a stake adjustment at the exact line, NOT a standard Asian
 quarter-ball line shift. Reason about the handicap direction and goal line before choosing a tip.
 
 Return ONLY a JSON object with keys:
   "tipType"   one of ${TIP_TYPES.join(', ')}
-  "tip"       a short human-readable pick (e.g. "Home -1.5" or "Over 2.5")
+  "tip"       a short English pick label (e.g. "Home -1.5" or "Over 2.5")
+  "recommendedPick" a short Burmese recommendation (e.g. "အိမ်ကွင်း -1.5 ရွေးပါ")
+  "predictedScore" the most likely final score as "H - A" (e.g. "2 - 1")
   "confidence" integer 0-100
-  "analysis"  2-4 sentences explaining the reasoning and the Myanmar odds interpretation.
+  "analysis"  2-4 Burmese sentences explaining the reasoning and the Myanmar odds interpretation.
 Do not wrap the JSON in markdown fences.`;
 
-function buildUserPrompt(input: AiDraftInput, body: NormalizedMyanmarOdds | null, goal: NormalizedMyanmarOdds | null): string {
+function buildUserPrompt(
+  input: AiDraftInput,
+  body: NormalizedMyanmarOdds | null,
+  goal: NormalizedMyanmarOdds | null
+): string {
   return [
     `League: ${input.league}`,
     `Match: ${input.homeTeam} (home) vs ${input.awayTeam} (away)`,
@@ -84,16 +101,34 @@ function clampConfidence(value: unknown): number {
   return Math.max(0, Math.min(100, Math.round(n)));
 }
 
-function normalizeDraft(raw: any, provider: string, body: NormalizedMyanmarOdds | null, goal: NormalizedMyanmarOdds | null): AiDraft {
+function normalizeScore(value: unknown): string {
+  const text = typeof value === 'string' ? value.trim() : '';
+  const match = /^(\d{1,2})\s*[-:]\s*(\d{1,2})$/.exec(text);
+  if (!match) return '1 - 0';
+  return `${Number(match[1])} - ${Number(match[2])}`;
+}
+
+function normalizeDraft(
+  raw: any,
+  provider: string,
+  body: NormalizedMyanmarOdds | null,
+  goal: NormalizedMyanmarOdds | null
+): AiDraft {
   const tipType = TIP_TYPES.includes(raw?.tipType) ? raw.tipType : 'HOME_WIN';
+  const tip = typeof raw?.tip === 'string' && raw.tip.trim() ? raw.tip.trim() : 'Home win';
   return {
     tipType,
-    tip: typeof raw?.tip === 'string' && raw.tip.trim() ? raw.tip.trim() : 'Home win',
+    tip,
     confidence: clampConfidence(raw?.confidence),
     analysis:
       typeof raw?.analysis === 'string' && raw.analysis.trim()
         ? raw.analysis.trim()
         : 'No analysis provided.',
+    predictedScore: normalizeScore(raw?.predictedScore),
+    recommendedPick:
+      typeof raw?.recommendedPick === 'string' && raw.recommendedPick.trim()
+        ? raw.recommendedPick.trim()
+        : tip,
     provider,
     normalized: { body, goalTotal: goal },
   };
@@ -105,90 +140,107 @@ function parseJsonContent(content: string): any {
     .replace(/^```(?:json)?/i, '')
     .replace(/```$/i, '')
     .trim();
-  return JSON.parse(cleaned);
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start >= 0 && end > start) return JSON.parse(cleaned.slice(start, end + 1));
+    throw new Error('AI returned invalid JSON');
+  }
 }
 
-/**
- * Deterministic local draft used when AI_PROVIDER=mock or when no API key is configured.
- */
-function mockDraft(input: AiDraftInput, body: NormalizedMyanmarOdds | null, goal: NormalizedMyanmarOdds | null): AiDraft {
-  let tipType = 'HOME_WIN';
-  let tip = `${input.homeTeam} to win`;
-  let confidence = 62;
-
-  if (body && input.bodySelection === 'AWAY') {
-    tipType = 'ASIAN_HANDICAP';
-    tip = `${input.awayTeam} ${input.bodyOddsRaw}`;
-  } else if (body) {
-    tipType = 'ASIAN_HANDICAP';
-    tip = `${input.homeTeam} ${input.bodyOddsRaw}`;
-  } else if (goal && input.goalTotalSide === 'UNDER') {
-    tipType = 'UNDER';
-    tip = `Under ${goal.goalLine}`;
-  } else if (goal) {
-    tipType = 'OVER';
-    tip = `Over ${goal.goalLine}`;
-  }
-
-  if (body) confidence += body.goalLine >= 1 ? 4 : 0;
-  if (goal) confidence += 2;
-  confidence = Math.max(50, Math.min(80, confidence));
-
-  const parts = [
-    `Local analysis for ${input.homeTeam} vs ${input.awayTeam} in the ${input.league}.`,
-  ];
-  if (body) {
-    parts.push(
-      `Myanmar body line "${input.bodyOddsRaw}" is goal line ${body.goalLine} with a ${body.modifierPct >= 0 ? '+' : ''}${body.modifierPct.toFixed(2)} exact-line modifier.`
-    );
-  }
-  if (goal) {
-    parts.push(
-      `Goal total line "${input.goalTotalRaw}" is ${goal.goalLine} goals with a ${goal.modifierPct >= 0 ? '+' : ''}${goal.modifierPct.toFixed(2)} modifier.`
-    );
-  }
-  parts.push(`Lean: ${tip}.`);
-
-  return {
-    tipType,
-    tip,
-    confidence,
-    analysis: parts.join(' '),
-    provider: 'mock',
-    normalized: { body, goalTotal: goal },
-  };
-}
-
-async function openAiDraft(input: AiDraftInput, body: NormalizedMyanmarOdds | null, goal: NormalizedMyanmarOdds | null): Promise<AiDraft> {
-  const response = await fetch('https://api.openai.com/v1/chat/completions', {
+async function chatCompletionJson(options: {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  provider: string;
+  system: string;
+  user: unknown;
+  extraHeaders?: Record<string, string>;
+}): Promise<any> {
+  const response = await fetch(`${options.baseUrl}/chat/completions`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${env.ai.openaiApiKey}`,
+      Authorization: `Bearer ${options.apiKey}`,
+      ...(options.extraHeaders ?? {}),
     },
     body: JSON.stringify({
-      model: env.ai.openaiModel,
-      temperature: 0.4,
-      response_format: { type: 'json_object' },
+      model: options.model,
+      temperature: 0.2,
       messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        { role: 'user', content: buildUserPrompt(input, body, goal) },
+        { role: 'system', content: options.system },
+        { role: 'user', content: options.user },
       ],
     }),
-    signal: AbortSignal.timeout(20000),
+    signal: AbortSignal.timeout(45000),
   });
 
-  if (!response.ok) {
-    const detail = await response.text();
-    throw new Error(`OpenAI request failed (${response.status}): ${detail.slice(0, 200)}`);
+  const text = await response.text();
+  let data: any = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    // handled below
   }
 
-  const data: any = await response.json();
-  const content = data?.choices?.[0]?.message?.content ?? '{}';
-  return normalizeDraft(parseJsonContent(content), 'openai', body, goal);
+  if (!response.ok) {
+    const detail = (data && (data.error?.message || data.error || data.message)) || text.slice(0, 300);
+    throw new Error(`${options.provider} request failed (${response.status}): ${String(detail)}`);
+  }
+
+  const content = data?.choices?.[0]?.message?.content;
+  if (typeof content !== 'string' || !content.trim()) {
+    throw new Error(`${options.provider} returned an empty response`);
+  }
+  return parseJsonContent(content);
 }
 
-async function anthropicDraft(input: AiDraftInput, body: NormalizedMyanmarOdds | null, goal: NormalizedMyanmarOdds | null): Promise<AiDraft> {
+async function groqDraft(
+  input: AiDraftInput,
+  body: NormalizedMyanmarOdds | null,
+  goal: NormalizedMyanmarOdds | null
+): Promise<AiDraft> {
+  if (!env.ai.groqApiKey) throw new Error('GROQ_API_KEY is not configured.');
+  const raw = await groqChatCompletion({
+    model: env.ai.groqPredictionModel,
+    messages: [
+      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'user', content: buildUserPrompt(input, body, goal) },
+    ],
+    temperature: 0.2,
+    maxTokens: PREDICTION_MAX_TOKENS,
+    reasoningEffort: 'low',
+    responseFormat: { type: 'json_object' },
+    timeoutMs: 60000,
+  });
+  return normalizeDraft(raw, 'groq', body, goal);
+}
+
+async function openAiDraft(
+  input: AiDraftInput,
+  body: NormalizedMyanmarOdds | null,
+  goal: NormalizedMyanmarOdds | null
+): Promise<AiDraft> {
+  if (!env.ai.openaiApiKey) throw new Error('OPENAI_API_KEY is not configured.');
+  const raw = await chatCompletionJson({
+    baseUrl: 'https://api.openai.com/v1',
+    apiKey: env.ai.openaiApiKey,
+    model: env.ai.openaiModel,
+    provider: 'openai',
+    system: SYSTEM_PROMPT,
+    user: buildUserPrompt(input, body, goal),
+  });
+  return normalizeDraft(raw, 'openai', body, goal);
+}
+
+async function anthropicDraft(
+  input: AiDraftInput,
+  body: NormalizedMyanmarOdds | null,
+  goal: NormalizedMyanmarOdds | null
+): Promise<AiDraft> {
+  if (!env.ai.anthropicApiKey) throw new Error('ANTHROPIC_API_KEY is not configured.');
   const response = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: {
@@ -202,41 +254,37 @@ async function anthropicDraft(input: AiDraftInput, body: NormalizedMyanmarOdds |
       system: SYSTEM_PROMPT,
       messages: [{ role: 'user', content: buildUserPrompt(input, body, goal) }],
     }),
-    signal: AbortSignal.timeout(20000),
+    signal: AbortSignal.timeout(45000),
   });
 
-  if (!response.ok) {
-    const detail = await response.text();
-    throw new Error(`Anthropic request failed (${response.status}): ${detail.slice(0, 200)}`);
+  const text = await response.text();
+  let data: any = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    // handled below
   }
-
-  const data: any = await response.json();
+  if (!response.ok) {
+    const detail = (data && (data.error?.message || data.error)) || text.slice(0, 300);
+    throw new Error(`Anthropic request failed (${response.status}): ${String(detail)}`);
+  }
   const content = data?.content?.[0]?.text ?? '{}';
   return normalizeDraft(parseJsonContent(content), 'anthropic', body, goal);
 }
 
 /**
- * Provider-agnostic AI draft generator.
- * Falls back to deterministic mock mode when the provider is "mock" or its key is missing.
+ * Real AI draft generator. No mock fallback.
  */
 export async function generatePredictionDraft(input: AiDraftInput): Promise<AiDraft> {
   const body = input.bodyOddsRaw ? parseMyanmarOdds(input.bodyOddsRaw) : null;
   const goal = input.goalTotalRaw ? parseMyanmarOdds(input.goalTotalRaw) : null;
 
-  if (input.bodyOddsRaw && !body) {
-    throw new Error('Invalid Myanmar body odds notation');
-  }
-  if (input.goalTotalRaw && !goal) {
-    throw new Error('Invalid Myanmar goal total odds notation');
-  }
+  if (input.bodyOddsRaw && !body) throw new Error('Invalid Myanmar body odds notation');
+  if (input.goalTotalRaw && !goal) throw new Error('Invalid Myanmar goal total odds notation');
 
   const provider = env.ai.provider;
-  if (provider === 'openai' && env.ai.openaiApiKey) {
-    return openAiDraft(input, body, goal);
-  }
-  if (provider === 'anthropic' && env.ai.anthropicApiKey) {
-    return anthropicDraft(input, body, goal);
-  }
-
-  return mockDraft(input, body, goal);
+  if (provider === 'groq') return groqDraft(input, body, goal);
+  if (provider === 'openai') return openAiDraft(input, body, goal);
+  if (provider === 'anthropic') return anthropicDraft(input, body, goal);
+  throw new Error(`Unsupported AI provider: ${String(provider)}`);
 }

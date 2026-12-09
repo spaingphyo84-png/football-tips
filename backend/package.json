@@ -7,14 +7,18 @@
   "scripts": {
     "dev": "ts-node-dev --respawn --transpile-only src/server.ts",
     "build": "tsc -p tsconfig.json",
-    "start": "node dist/server.js",
+    "start": "npm run prisma:migrate:deploy && node dist/server.js",
     "typecheck": "tsc --noEmit",
     "prisma:generate": "prisma generate",
     "prisma:push": "prisma db push",
     "prisma:migrate": "prisma migrate dev",
     "seed": "ts-node prisma/seed.ts",
     "pretest": "prisma generate",
-    "test": "jest --runInBand"
+    "test": "jest --runInBand",
+    "prisma:generate:prod": "prisma generate --schema prisma/postgres/schema.prisma",
+    "prisma:migrate:deploy": "prisma migrate deploy --schema prisma/postgres/schema.prisma",
+    "build:prod": "npm run prisma:generate:prod && tsc -p tsconfig.json",
+    "seed:prod": "npm run prisma:generate:prod && ts-node prisma/seed.ts"
   },
   "prisma": {
     "seed": "ts-node prisma/seed.ts"
@@ -45,5 +49,8 @@
     "ts-node": "^10.9.2",
     "ts-node-dev": "^2.0.0",
     "typescript": "^5.7.2"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

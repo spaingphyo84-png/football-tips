@@ -1,6 +1,12 @@
 node_modules/
 dist/
 *.local
-.env
-.DS_Store
 *.log
+
+# Environment files (keep the documented example)
+.env
+.env.*
+!.env.example
+
+# OS / editor
+.DS_Store

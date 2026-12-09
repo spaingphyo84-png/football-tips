@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { api } from '../api/client';
-import type { Prediction, PredictionTeaser, StatsResult } from '../api/types';
+import type { Prediction, StatsResult } from '../api/types';
 import { PredictionCard } from '../components/PredictionCard';
 import { ErrorState, Spinner } from '../components/Spinner';
 import { StatsPanel } from '../components/StatsPanel';
@@ -11,12 +11,9 @@ import { SparklesIcon, TrophyIcon } from '../components/icons';
 
 interface PredictionsResponse {
   canViewFull: boolean;
+  bettingDay?: string;
+  cycleStart?: string;
   predictions: Prediction[];
-}
-
-interface TeasersResponse {
-  canViewFull: boolean;
-  teasers: PredictionTeaser[];
 }
 
 export function HomePage() {
@@ -32,17 +29,12 @@ export function HomePage() {
   const predictionsQuery = useQuery({
     queryKey: ['predictions', scope],
     queryFn: () => api.get<PredictionsResponse>('/api/predictions'),
+    refetchInterval: 5 * 60 * 1000,
   });
 
-  const teasersQuery = useQuery({
-    queryKey: ['teasers', scope],
-    queryFn: () => api.get<TeasersResponse>('/api/predictions/teasers'),
-  });
-
-  const freePicks = (predictionsQuery.data?.predictions ?? []).filter(
-    (prediction) => prediction.isFree
-  );
-  const teasers = teasersQuery.data?.teasers ?? [];
+  const allPredictions = predictionsQuery.data?.predictions ?? [];
+  const freePicks = allPredictions.filter((prediction) => prediction.isFree);
+  const vipPicks = allPredictions.filter((prediction) => !prediction.isFree);
 
   return (
     <div className="container-page space-y-14">
@@ -101,6 +93,9 @@ export function HomePage() {
             <p className="text-sm text-slate-500 dark:text-slate-400">
               {t('home.free.subtitle')}
             </p>
+            <p className="mt-1 text-xs font-medium text-brand-600 dark:text-brand-400">
+              {t('home.cycle.note')}
+            </p>
           </div>
         </div>
         {predictionsQuery.isLoading ? (
@@ -139,23 +134,23 @@ export function HomePage() {
             {t('home.vip.unlock')}
           </Link>
         </div>
-        {teasersQuery.isLoading ? (
+        {predictionsQuery.isLoading ? (
           <div className="flex justify-center py-6">
             <Spinner />
           </div>
-        ) : teasersQuery.isError ? (
+        ) : predictionsQuery.isError ? (
           <ErrorState
-            message={(teasersQuery.error as Error)?.message ?? t('common.error')}
-            onRetry={() => void teasersQuery.refetch()}
+            message={(predictionsQuery.error as Error)?.message ?? t('common.error')}
+            onRetry={() => void predictionsQuery.refetch()}
           />
-        ) : teasers.length === 0 ? (
+        ) : vipPicks.length === 0 ? (
           <p className="card p-8 text-center text-sm text-slate-500 dark:text-slate-400">
             {t('home.vip.empty')}
           </p>
         ) : (
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-            {teasers.map((teaser) => (
-              <PredictionCard key={teaser.id} prediction={teaser} />
+            {vipPicks.map((prediction) => (
+              <PredictionCard key={prediction.id} prediction={prediction} />
             ))}
           </div>
         )}

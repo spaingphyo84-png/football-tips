@@ -10,7 +10,7 @@ export type TipType =
   | 'BTTS_NO'
   | 'ASIAN_HANDICAP';
 
-export type ResultStatus = 'PENDING' | 'WIN' | 'LOSS' | 'PUSH' | 'VOID';
+export type ResultStatus = 'PENDING' | 'WIN' | 'HALF_WIN' | 'LOSS' | 'HALF_LOSS' | 'PUSH' | 'VOID';
 export type PaymentStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
 export type PaymentMethod = 'KBZPAY' | 'WAVEPAY';
 
@@ -41,6 +41,8 @@ export interface Match {
   status: 'SCHEDULED' | 'FINISHED' | 'VOID';
   homeScore: number | null;
   awayScore: number | null;
+  finalScore?: string | null;
+  archivedAt?: string | null;
 }
 
 export interface Prediction {
@@ -49,9 +51,12 @@ export interface Prediction {
   match: Match;
   tipType: TipType;
   tip: string | null;
-  confidence: number;
+  confidence: number | null;
   analysis: string | null;
+  predictedScore: string | null;
+  recommendedPick: string | null;
   isFree: boolean;
+  isVip: boolean;
   publishedAt: string;
   bodyOddsRaw: string | null;
   bodyGoalLine: number | null;
@@ -70,7 +75,9 @@ export interface PredictionTeaser {
   id: string;
   match: Match;
   tipType: TipType;
-  confidence: number;
+  confidence: number | null;
+  isFree: boolean;
+  isVip: boolean;
   publishedAt: string;
   bodyOddsRaw: string | null;
   bodyGoalLine: number | null;
@@ -82,6 +89,8 @@ export interface PredictionTeaser {
   goalTotalSide: 'OVER' | 'UNDER' | null;
   tip: string | null;
   analysis: string | null;
+  predictedScore: string | null;
+  recommendedPick: string | null;
   locked: boolean;
 }
 
@@ -89,9 +98,13 @@ export interface HistoryPrediction {
   id: string;
   match: Match;
   tipType: TipType;
-  tip: string;
-  confidence: number;
+  tip: string | null;
+  confidence: number | null;
+  analysis?: string;
+  predictedScore?: string | null;
+  recommendedPick?: string | null;
   isFree: boolean;
+  isVip?: boolean;
   publishedAt: string;
   bodyOddsRaw: string | null;
   bodySelection: 'HOME' | 'AWAY' | null;
@@ -99,6 +112,7 @@ export interface HistoryPrediction {
   goalTotalSide: 'OVER' | 'UNDER' | null;
   resultStatus: ResultStatus;
   profitUnits: number | null;
+  locked?: boolean;
 }
 
 export interface StatsBucket {
@@ -142,11 +156,56 @@ export interface AiDraft {
   tip: string;
   confidence: number;
   analysis: string;
+  predictedScore: string;
+  recommendedPick: string;
   provider: string;
   normalized: {
     body: { goalLine: number; modifierPct: number } | null;
     goalTotal: { goalLine: number; modifierPct: number } | null;
   };
+}
+
+export interface ImportedMatch {
+  league: string;
+  homeTeam: string;
+  awayTeam: string;
+  kickoff: string;
+  bodyOddsRaw: string | null;
+  bodySelection: 'HOME' | 'AWAY' | null;
+  goalTotalRaw: string | null;
+  goalTotalSide: 'OVER' | 'UNDER' | null;
+}
+
+export interface ImportedDraftMatch extends ImportedMatch {
+  tipType: TipType;
+  tip: string;
+  confidence: number;
+  analysis: string;
+  predictedScore?: string;
+  recommendedPick?: string;
+  draftProvider?: string;
+}
+
+export interface ImportExtractionResult {
+  matches: ImportedDraftMatch[];
+  provider: string;
+  usedFallback: boolean;
+  notes?: string;
+}
+
+export interface Fixture {
+  externalId?: string;
+  league: string;
+  homeTeam: string;
+  awayTeam: string;
+  kickoff: string;
+}
+
+export interface FixturesResult {
+  fixtures: Fixture[];
+  provider: string;
+  usedFallback: boolean;
+  notes?: string;
 }
 
 export interface AuthResponse {

@@ -4,8 +4,12 @@ import { prisma } from '../../lib/prisma';
 import { isVipActive, optionalAuth, requireRole, authenticate } from '../../middleware/auth';
 import { handleValidation } from '../../middleware/validate';
 import { computeStats } from '../../utils/stats';
-import { parseMyanmarOdds } from '../../utils/myanmarOdds';
+import { cleanMyanmarOddsRaw, parseMyanmarOdds } from '../../utils/myanmarOdds';
 import { generatePredictionDraft } from '../../services/aiPrediction';
+import { extractMatchesFromImport, ExtractedMatch } from '../../services/matchExtraction';
+import { uploadImportImage } from '../../middleware/upload';
+import { ApiError } from '../../middleware/error';
+import { bettingCycleLabel, bettingCycleStart } from '../../utils/bettingDay';
 
 export const predictionsRouter = Router();
 
@@ -20,16 +24,59 @@ const TIP_TYPES = [
   'ASIAN_HANDICAP',
 ];
 
+/**
+ * Build an editable preview draft from compact extraction data without a second
+ * Groq call. The screenshot extraction already returns a one-sentence analysis.
+ */
+function draftFromExtractedMatch(match: ExtractedMatch) {
+  const body = match.bodyOddsRaw ? parseMyanmarOdds(match.bodyOddsRaw) : null;
+  const goal = match.goalTotalRaw ? parseMyanmarOdds(match.goalTotalRaw) : null;
+
+  let tipType = 'HOME_WIN';
+  let tip = `${match.homeTeam} to win`;
+  let confidence = 62;
+  let fallbackAnalysis = `${match.homeTeam} vs ${match.awayTeam}: no Myanmar odds were visible.`;
+
+  if (body) {
+    const selection = match.bodySelection === 'AWAY' ? 'AWAY' : 'HOME';
+    const team = selection === 'AWAY' ? match.awayTeam : match.homeTeam;
+    tipType = 'ASIAN_HANDICAP';
+    tip = `${team} ${match.bodyOddsRaw}`;
+    confidence = body.goalLine > 0 ? 69 : 66;
+    fallbackAnalysis = `Body ${match.bodyOddsRaw} backs ${team} at goal line ${body.goalLine}.`;
+  } else if (goal) {
+    const side = match.goalTotalSide === 'UNDER' ? 'UNDER' : 'OVER';
+    tipType = side;
+    tip = `${side === 'OVER' ? 'Over' : 'Under'} ${goal.goalLine}`;
+    confidence = 64;
+    fallbackAnalysis = `Goal ${match.goalTotalRaw} sets the total at ${goal.goalLine} (${side}).`;
+  }
+
+  return {
+    tipType,
+    tip,
+    confidence,
+    analysis: match.analysis ?? fallbackAnalysis,
+    predictedScore: '1 - 0',
+    recommendedPick: tip,
+    draftProvider: 'extract',
+  };
+}
+
 function serializePrediction(prediction: any, canViewFull: boolean) {
+  const locked = !prediction.isFree && !canViewFull;
   return {
     id: prediction.id,
     matchId: prediction.matchId,
     match: prediction.match,
     tipType: prediction.tipType,
-    tip: prediction.tip,
-    confidence: prediction.confidence,
-    analysis: canViewFull ? prediction.analysis : null,
+    tip: locked ? null : prediction.tip,
+    confidence: locked ? null : prediction.confidence,
+    analysis: locked ? null : prediction.analysis,
+    predictedScore: locked ? null : prediction.predictedScore,
+    recommendedPick: locked ? null : prediction.recommendedPick,
     isFree: prediction.isFree,
+    isVip: !prediction.isFree,
     publishedAt: prediction.publishedAt,
     bodyOddsRaw: prediction.bodyOddsRaw,
     bodyGoalLine: prediction.bodyGoalLine,
@@ -41,7 +88,7 @@ function serializePrediction(prediction: any, canViewFull: boolean) {
     goalTotalSide: prediction.goalTotalSide,
     resultStatus: prediction.resultStatus,
     profitUnits: prediction.profitUnits,
-    locked: !canViewFull,
+    locked,
   };
 }
 
@@ -69,7 +116,7 @@ function normalizeOddsPayload(input: any, partial: boolean): { fields: OddsField
     } else {
       const parsed = parseMyanmarOdds(raw);
       if (!parsed) return { fields, error: 'Invalid Myanmar body odds notation' };
-      fields.bodyOddsRaw = String(raw).trim();
+      fields.bodyOddsRaw = cleanMyanmarOddsRaw(raw);
       fields.bodyGoalLine = parsed.goalLine;
       fields.bodyModifierPct = parsed.modifierPct;
     }
@@ -77,7 +124,7 @@ function normalizeOddsPayload(input: any, partial: boolean): { fields: OddsField
 
   if (has('bodySelection')) {
     const selection = input.bodySelection;
-    if (selection === null || selection === '') fields.bodySelection = null;
+    if (selection === null || selection === undefined || selection === '') fields.bodySelection = null;
     else if (selection === 'HOME' || selection === 'AWAY') fields.bodySelection = selection;
     else return { fields, error: 'bodySelection must be HOME or AWAY' };
   }
@@ -91,7 +138,7 @@ function normalizeOddsPayload(input: any, partial: boolean): { fields: OddsField
     } else {
       const parsed = parseMyanmarOdds(raw);
       if (!parsed) return { fields, error: 'Invalid Myanmar goal total odds notation' };
-      fields.goalTotalRaw = String(raw).trim();
+      fields.goalTotalRaw = cleanMyanmarOddsRaw(raw);
       fields.goalGoalLine = parsed.goalLine;
       fields.goalModifierPct = parsed.modifierPct;
     }
@@ -99,12 +146,131 @@ function normalizeOddsPayload(input: any, partial: boolean): { fields: OddsField
 
   if (has('goalTotalSide')) {
     const side = input.goalTotalSide;
-    if (side === null || side === '') fields.goalTotalSide = null;
+    if (side === null || side === undefined || side === '') fields.goalTotalSide = null;
     else if (side === 'OVER' || side === 'UNDER') fields.goalTotalSide = side;
     else return { fields, error: 'goalTotalSide must be OVER or UNDER' };
   }
 
   return { fields };
+}
+
+interface PreparedImportItem {
+  match: { league: string; homeTeam: string; awayTeam: string; kickoff: Date };
+  prediction: {
+    tipType: string;
+    tip: string;
+    confidence: number;
+    analysis: string;
+    predictedScore?: string | null;
+    recommendedPick?: string | null;
+    isFree: boolean;
+    bodyOddsRaw?: string | null;
+    bodyGoalLine?: number | null;
+    bodyModifierPct?: number | null;
+    bodySelection?: string | null;
+    goalTotalRaw?: string | null;
+    goalGoalLine?: number | null;
+    goalModifierPct?: number | null;
+    goalTotalSide?: string | null;
+  };
+}
+
+function importError(message: string): ApiError {
+  const error: ApiError = new Error(message);
+  error.status = 400;
+  return error;
+}
+
+function preparePublishItem(raw: any, index: number): PreparedImportItem {
+  const label = `Match ${index + 1}`;
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+
+  const league = text(raw?.league);
+  const homeTeam = text(raw?.homeTeam);
+  const awayTeam = text(raw?.awayTeam);
+  if (!league || !homeTeam || !awayTeam) {
+    throw importError(`${label}: league, homeTeam and awayTeam are required`);
+  }
+
+  const kickoff = new Date(String(raw?.kickoff ?? ''));
+  if (Number.isNaN(kickoff.getTime())) throw importError(`${label}: invalid kickoff`);
+
+  const tipType = text(raw?.tipType);
+  if (!TIP_TYPES.includes(tipType)) throw importError(`${label}: invalid tip type`);
+
+  const tip = text(raw?.tip);
+  if (!tip) throw importError(`${label}: tip is required`);
+  const analysis = text(raw?.analysis) || 'Imported prediction.';
+  const predictedScore = text(raw?.predictedScore) || null;
+  const recommendedPick = text(raw?.recommendedPick) || null;
+
+  const confidenceNumber = Number(raw?.confidence);
+  if (!Number.isFinite(confidenceNumber)) {
+    throw importError(`${label}: confidence must be a number`);
+  }
+  const confidence = Math.max(0, Math.min(100, Math.round(confidenceNumber)));
+
+  const { fields, error } = normalizeOddsPayload(raw ?? {}, false);
+  if (error) throw importError(`${label}: ${error}`);
+
+  const bodySelection = fields.bodySelection ?? (fields.bodyOddsRaw ? 'HOME' : null);
+  const goalTotalSide =
+    fields.goalTotalSide ??
+    (fields.goalTotalRaw ? (tipType === 'UNDER' ? 'UNDER' : 'OVER') : null);
+
+  if (tipType === 'ASIAN_HANDICAP' && (!fields.bodyOddsRaw || !bodySelection)) {
+    throw importError(`${label}: Body odds and selection are required for a body handicap tip`);
+  }
+
+  return {
+    match: { league, homeTeam, awayTeam, kickoff },
+    prediction: {
+      tipType,
+      tip,
+      confidence,
+      analysis,
+      predictedScore,
+      recommendedPick,
+      isFree: raw?.isFree === true || raw?.isFree === 'true',
+      ...fields,
+      bodySelection,
+      goalTotalSide,
+    },
+  };
+}
+
+const FREE_PICK_COUNT = 3;
+
+async function createPreparedBatch(
+  items: PreparedImportItem[],
+  options: { autoGate?: boolean } = {}
+): Promise<any[]> {
+  const autoGate = options.autoGate !== false;
+  return prisma.$transaction(async (tx) => {
+    const created: any[] = [];
+    for (const [index, item] of items.entries()) {
+      let match = await tx.match.findFirst({
+        where: {
+          league: item.match.league,
+          homeTeam: item.match.homeTeam,
+          awayTeam: item.match.awayTeam,
+          kickoff: item.match.kickoff,
+        },
+      });
+      if (!match) match = await tx.match.create({ data: item.match });
+
+      const prediction = await tx.prediction.create({
+        data: {
+          ...item.prediction,
+          isFree: autoGate ? index < FREE_PICK_COUNT : item.prediction.isFree,
+          matchId: match.id,
+        },
+        include: { match: true },
+      });
+      created.push(prediction);
+    }
+    return created;
+  });
 }
 
 // ---- Public / visibility-gated reads ----
@@ -118,13 +284,18 @@ predictionsRouter.get('/stats', async (_req, res) => {
 
 predictionsRouter.get('/', optionalAuth, async (req, res) => {
   const canViewFull = isVipActive(req.user);
+  // Home only shows the current 12:00 PM MMT betting cycle. Admins can request
+  // the full list (including archived cycles) for management screens.
+  const includeArchived = req.query.includeArchived === 'true' && req.user?.role === 'ADMIN';
   const predictions = await prisma.prediction.findMany({
-    where: canViewFull ? {} : { isFree: true },
+    where: includeArchived ? {} : { match: { archivedAt: null } },
     include: { match: true },
     orderBy: { publishedAt: 'desc' },
   });
   res.json({
     canViewFull,
+    bettingDay: bettingCycleLabel(),
+    cycleStart: bettingCycleStart().toISOString(),
     predictions: predictions.map((prediction) =>
       serializePrediction(prediction, canViewFull)
     ),
@@ -136,7 +307,7 @@ predictionsRouter.get('/', optionalAuth, async (req, res) => {
 predictionsRouter.get('/teasers', optionalAuth, async (req, res) => {
   const canViewFull = isVipActive(req.user);
   const predictions = await prisma.prediction.findMany({
-    where: { isFree: false },
+    where: { isFree: false, match: { archivedAt: null } },
     include: { match: true },
     orderBy: { publishedAt: 'desc' },
     take: 6,
@@ -148,7 +319,6 @@ predictionsRouter.get('/teasers', optionalAuth, async (req, res) => {
       id: prediction.id,
       match: prediction.match,
       tipType: prediction.tipType,
-      confidence: prediction.confidence,
       publishedAt: prediction.publishedAt,
       bodyOddsRaw: prediction.bodyOddsRaw,
       bodyGoalLine: prediction.bodyGoalLine,
@@ -160,36 +330,53 @@ predictionsRouter.get('/teasers', optionalAuth, async (req, res) => {
       goalTotalSide: prediction.goalTotalSide,
       tip: canViewFull ? prediction.tip : null,
       analysis: canViewFull ? prediction.analysis : null,
+      predictedScore: canViewFull ? prediction.predictedScore : null,
+      recommendedPick: canViewFull ? prediction.recommendedPick : null,
+      confidence: canViewFull ? prediction.confidence : null,
+      isFree: prediction.isFree,
+      isVip: !prediction.isFree,
       locked: !canViewFull,
     })),
   });
 });
 
-// Public historical tips log (settled only).
-predictionsRouter.get('/history', async (_req, res) => {
+// Public historical tips log (settled only). VIP pick details stay hidden
+// unless the caller is an active VIP/Admin, exactly like the live feed.
+predictionsRouter.get('/history', optionalAuth, async (req, res) => {
+  const canViewFull = isVipActive(req.user);
   const predictions = await prisma.prediction.findMany({
-    where: { resultStatus: { in: ['WIN', 'LOSS', 'PUSH', 'VOID'] } },
+    where: {
+      resultStatus: { in: ['WIN', 'HALF_WIN', 'LOSS', 'HALF_LOSS', 'PUSH', 'VOID'] },
+    },
     include: { match: true },
     orderBy: { publishedAt: 'desc' },
     take: 100,
   });
 
   res.json({
-    predictions: predictions.map((prediction) => ({
-      id: prediction.id,
-      match: prediction.match,
-      tipType: prediction.tipType,
-      tip: prediction.tip,
-      confidence: prediction.confidence,
-      isFree: prediction.isFree,
-      publishedAt: prediction.publishedAt,
-      bodyOddsRaw: prediction.bodyOddsRaw,
-      bodySelection: prediction.bodySelection,
-      goalTotalRaw: prediction.goalTotalRaw,
-      goalTotalSide: prediction.goalTotalSide,
-      resultStatus: prediction.resultStatus,
-      profitUnits: prediction.profitUnits,
-    })),
+    canViewFull,
+    predictions: predictions.map((prediction) => {
+      const locked = !prediction.isFree && !canViewFull;
+      return {
+        id: prediction.id,
+        match: prediction.match,
+        tipType: prediction.tipType,
+        tip: locked ? null : prediction.tip,
+        confidence: locked ? null : prediction.confidence,
+        predictedScore: locked ? null : prediction.predictedScore,
+        recommendedPick: locked ? null : prediction.recommendedPick,
+        isFree: prediction.isFree,
+        isVip: !prediction.isFree,
+        locked,
+        publishedAt: prediction.publishedAt,
+        bodyOddsRaw: prediction.bodyOddsRaw,
+        bodySelection: prediction.bodySelection,
+        goalTotalRaw: prediction.goalTotalRaw,
+        goalTotalSide: prediction.goalTotalSide,
+        resultStatus: prediction.resultStatus,
+        profitUnits: prediction.profitUnits,
+      };
+    }),
   });
 });
 
@@ -256,6 +443,186 @@ predictionsRouter.post(
   }
 );
 
+// ---- Admin: bulk import / auto-publish ----
+
+predictionsRouter.post(
+  '/import/extract',
+  authenticate,
+  requireRole('ADMIN'),
+  uploadImportImage.single('image'),
+  async (req, res) => {
+    const text = typeof req.body?.text === 'string' ? req.body.text : '';
+    if (!req.file && !text.trim()) {
+      res.status(400).json({ error: 'Provide a screenshot image or paste Myanmar odds text' });
+      return;
+    }
+
+    try {
+      const extracted = await extractMatchesFromImport({
+        text,
+        image: req.file
+          ? { buffer: req.file.buffer, mimetype: req.file.mimetype }
+          : undefined,
+      });
+
+      // One compact Groq extraction call per screenshot; preview drafts are built
+      // locally from the returned odds to stay well under the OTPM limit.
+      const matches = extracted.matches.map((match) => ({
+        ...match,
+        ...draftFromExtractedMatch(match),
+      }));
+
+      res.json({
+        matches,
+        provider: extracted.provider,
+        usedFallback: extracted.usedFallback,
+        notes: extracted.notes,
+      });
+    } catch (err) {
+      res.status(502).json({ error: (err as Error).message });
+    }
+  }
+);
+
+predictionsRouter.post(
+  '/import/publish',
+  authenticate,
+  requireRole('ADMIN'),
+  async (req, res) => {
+    const items = Array.isArray(req.body?.items) ? req.body.items : [];
+    if (!items.length) {
+      res.status(400).json({ error: 'Select at least one match to publish' });
+      return;
+    }
+    if (items.length > 50) {
+      res.status(400).json({ error: 'Publish at most 50 matches at a time' });
+      return;
+    }
+
+    let prepared: PreparedImportItem[];
+    try {
+      prepared = items.map((item: any, index: number) => preparePublishItem(item, index));
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+      return;
+    }
+
+    try {
+      const created = await createPreparedBatch(prepared);
+      res.status(201).json({
+        predictions: created.map((prediction) => serializePrediction(prediction, true)),
+        count: created.length,
+      });
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  }
+);
+
+predictionsRouter.post(
+  '/import/auto-publish',
+  authenticate,
+  requireRole('ADMIN'),
+  async (req, res) => {
+    const items = Array.isArray(req.body?.items) ? req.body.items : [];
+    if (!items.length) {
+      res.status(400).json({ error: 'Select at least one fixture' });
+      return;
+    }
+    if (items.length > 30) {
+      res.status(400).json({ error: 'Publish at most 30 fixtures at a time' });
+      return;
+    }
+    const allowMissingOdds = req.body?.allowMissingOdds === true;
+
+    const prepared: PreparedImportItem[] = [];
+    try {
+      for (let index = 0; index < items.length; index += 1) {
+        const raw = items[index];
+        const label = `Match ${index + 1}`;
+        const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+
+        const league = text(raw?.league);
+        const homeTeam = text(raw?.homeTeam);
+        const awayTeam = text(raw?.awayTeam);
+        if (!league || !homeTeam || !awayTeam) {
+          throw importError(`${label}: league, homeTeam and awayTeam are required`);
+        }
+
+        const kickoff = new Date(String(raw?.kickoff ?? ''));
+        if (Number.isNaN(kickoff.getTime())) throw importError(`${label}: invalid kickoff`);
+
+        const bodyOddsRaw = cleanMyanmarOddsRaw(raw?.bodyOddsRaw) || null;
+        const goalTotalRaw = cleanMyanmarOddsRaw(raw?.goalTotalRaw) || null;
+        if (!allowMissingOdds && !bodyOddsRaw && !goalTotalRaw) {
+          throw importError(`${label}: enter Myanmar body odds or goal total odds`);
+        }
+        if (bodyOddsRaw && !parseMyanmarOdds(bodyOddsRaw)) {
+          throw importError(`${label}: invalid Myanmar body odds`);
+        }
+        if (goalTotalRaw && !parseMyanmarOdds(goalTotalRaw)) {
+          throw importError(`${label}: invalid Myanmar goal total odds`);
+        }
+
+        const bodySelection = raw?.bodySelection === 'AWAY' ? 'AWAY' : 'HOME';
+        const goalTotalSide = raw?.goalTotalSide === 'UNDER' ? 'UNDER' : 'OVER';
+
+        const draft = await generatePredictionDraft({
+          league,
+          homeTeam,
+          awayTeam,
+          kickoff: kickoff.toISOString(),
+          bodyOddsRaw: bodyOddsRaw ?? undefined,
+          bodySelection: bodyOddsRaw ? bodySelection : undefined,
+          goalTotalRaw: goalTotalRaw ?? undefined,
+          goalTotalSide: goalTotalRaw ? goalTotalSide : undefined,
+        });
+
+        // No body line available: never publish a handicap pick without one.
+        const tipType =
+          draft.tipType === 'ASIAN_HANDICAP' && !bodyOddsRaw ? 'HOME_WIN' : draft.tipType;
+
+        prepared.push(
+          preparePublishItem(
+            {
+              league,
+              homeTeam,
+              awayTeam,
+              kickoff: kickoff.toISOString(),
+              tipType,
+              tip: draft.tip,
+              confidence: draft.confidence,
+              analysis: draft.analysis,
+              predictedScore: draft.predictedScore,
+              recommendedPick: draft.recommendedPick,
+              isFree: false,
+              bodyOddsRaw: bodyOddsRaw ?? undefined,
+              bodySelection: bodyOddsRaw ? bodySelection : undefined,
+              goalTotalRaw: goalTotalRaw ?? undefined,
+              goalTotalSide: goalTotalRaw ? goalTotalSide : undefined,
+            },
+            index
+          )
+        );
+      }
+    } catch (err) {
+      const status = (err as ApiError).status === 400 ? 400 : 502;
+      res.status(status).json({ error: (err as Error).message });
+      return;
+    }
+
+    try {
+      const created = await createPreparedBatch(prepared);
+      res.status(201).json({
+        predictions: created.map((prediction) => serializePrediction(prediction, true)),
+        count: created.length,
+      });
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  }
+);
+
 // ---- Admin: CRUD ----
 
 predictionsRouter.post(
@@ -314,6 +681,8 @@ predictionsRouter.post(
         tip: req.body.tip,
         confidence: Number(req.body.confidence),
         analysis: req.body.analysis,
+        predictedScore: req.body.predictedScore ?? null,
+        recommendedPick: req.body.recommendedPick ?? null,
         isFree: req.body.isFree === true || req.body.isFree === 'true',
         ...fields,
         match: matchConnect,
@@ -362,7 +731,13 @@ predictionsRouter.patch(
     }
 
     const data: any = { ...fields };
-    for (const key of ['tipType', 'tip', 'analysis'] as const) {
+    for (const key of [
+      'tipType',
+      'tip',
+      'analysis',
+      'predictedScore',
+      'recommendedPick',
+    ] as const) {
       if (req.body[key] !== undefined) data[key] = req.body[key];
     }
     if (req.body.confidence !== undefined) data.confidence = Number(req.body.confidence);

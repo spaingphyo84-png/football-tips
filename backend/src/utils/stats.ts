@@ -24,7 +24,7 @@ export interface StatsResult {
   byMonth: Record<string, StatsBucket>;
 }
 
-const SETTLED = new Set(['WIN', 'LOSS', 'PUSH', 'VOID']);
+const SETTLED = new Set(['WIN', 'HALF_WIN', 'LOSS', 'HALF_LOSS', 'PUSH', 'VOID']);
 
 function emptyBucket(): StatsBucket {
   return {
@@ -54,9 +54,11 @@ function addToBucket(bucket: StatsBucket, prediction: StatsPrediction): void {
 
   switch (prediction.resultStatus) {
     case 'WIN':
+    case 'HALF_WIN':
       bucket.wins += 1;
       break;
     case 'LOSS':
+    case 'HALF_LOSS':
       bucket.losses += 1;
       break;
     case 'PUSH':

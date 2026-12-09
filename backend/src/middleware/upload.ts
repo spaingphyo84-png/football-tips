@@ -29,4 +29,22 @@ export const uploadReceipt = multer({
   },
 });
 
+/**
+ * In-memory import upload used for screenshot parsing. The image is never
+ * persisted; it is read into a base64 payload for the AI vision adapter.
+ */
+export const uploadImportImage = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 8 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (file.mimetype.startsWith('image/')) {
+      cb(null, true);
+      return;
+    }
+    const error: ApiError = new Error('Only image uploads are allowed');
+    error.status = 400;
+    cb(error);
+  },
+});
+
 export { uploadRoot };
