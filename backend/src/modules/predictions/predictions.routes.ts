@@ -529,6 +529,7 @@ predictionsRouter.post(
       let provider = 'groq';
       const notes: string[] = [];
 
+      // Process one image per Groq API call and merge matches to avoid token-limit truncation.
       for (let index = 0; index < files.length; index += 1) {
         const file = files[index];
         const extracted = await extractMatchesFromImport({
@@ -557,14 +558,23 @@ predictionsRouter.post(
         }
       }
 
+      // Deduplicate in case screenshots overlap.
+      const seen = new Set<string>();
+      const deduped = allMatches.filter((m) => {
+        const key = `${m.league}|${m.homeTeam}|${m.awayTeam}|${m.kickoff}`.toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+
       res.json({
-        matches: allMatches,
+        matches: deduped,
         provider,
         usedFallback: false,
         notes:
-          notes.find(Boolean) ??
+          notes.filter(Boolean).join(' ') ||
           (files.length > 1
-            ? `Processed ${files.length} screenshots sequentially.`
+            ? `Processed ${files.length} screenshots one-by-one and merged ${deduped.length} matches.`
             : undefined),
       });
     } catch (err) {

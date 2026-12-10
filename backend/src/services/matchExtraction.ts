@@ -31,7 +31,7 @@ export interface ImportImage {
 
 const DEFAULT_LEAGUE = 'Imported matches';
 const MAX_MATCHES = 25;
-const MAX_EXTRACT_TOKENS = 900;
+const MAX_EXTRACT_TOKENS = 4096;
 
 const EXTRACT_SYSTEM_PROMPT = `Extract football fixtures from a 555Mix screenshot. Return ONLY a single JSON object (no markdown, no fences, no commentary):
 {"matches":[{"league":"...","homeTeam":"...","awayTeam":"...","kickoff":"ISO-8601","bodyOdds":"= -85 or 1 -80 or null","favoriteSide":"HOME|AWAY|null","goalOdds":"2 +95 or null","analysis":"brief read"}]}
@@ -132,14 +132,41 @@ function normalizeAiMatches(raw: any, provider: string, now: Date): MatchExtract
   };
 }
 
+function isInvalidJsonError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /invalid json|incomplete|unterminated|expected/i.test(msg);
+}
+
 async function groqChat(messages: unknown[]): Promise<any> {
-  return groqChatCompletion({
+  const base = {
     messages,
     temperature: 0,
     maxTokens: MAX_EXTRACT_TOKENS,
-    reasoningEffort: 'low',
+    reasoningEffort: 'low' as const,
     timeoutMs: 60000,
-  });
+  };
+
+  const run = async (withJsonMode: boolean) =>
+    groqChatCompletion(withJsonMode ? { ...base, responseFormat: { type: 'json_object' as const } } : base);
+
+  try {
+    return await run(true);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    // Some models/endpoints reject response_format; retry once without it.
+    if (/response_format|json_object|unsupported/i.test(msg) && !isInvalidJsonError(err)) {
+      console.warn('[extract] response_format unsupported, retrying without JSON mode...');
+      return run(false);
+    }
+    // One retry on malformed/truncated JSON (salvage runs inside parser first).
+    if (!isInvalidJsonError(err)) throw err;
+    console.warn('[extract] Groq returned invalid/truncated JSON, retrying once...');
+    return run(true).catch(async (err2) => {
+      const msg2 = err2 instanceof Error ? err2.message : String(err2);
+      if (/response_format|json_object|unsupported/i.test(msg2) && !isInvalidJsonError(err2)) return run(false);
+      throw err2;
+    });
+  }
 }
 
 async function extractWithGroqText(text: string, now: Date): Promise<MatchExtractionResult> {

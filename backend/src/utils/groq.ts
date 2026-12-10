@@ -9,6 +9,8 @@ interface GroqChatOptions {
   model?: string;
   /** Minimal reasoning effort accepted by current Groq models. */
   reasoningEffort?: 'low' | 'medium' | 'high';
+  /** Groq JSON mode (supported by many text/vision-capable models). */
+  responseFormat?: { type: 'json_object' };
 }
 
 const MAX_RETRIES = 3;
@@ -72,7 +74,55 @@ function repairLooseJson(text: string): string {
     .replace(/,\s*([}\]])/g, '$1');
 }
 
-function parseJsonContent(content: string): any {
+function extractCompleteJsonObjects(arrayText: string): string[] {
+  const objects: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escape = false;
+
+  for (let i = 0; i < arrayText.length; i += 1) {
+    const ch = arrayText[i];
+    if (inString) {
+      if (escape) { escape = false; continue; }
+      if (ch === '\\') { escape = true; continue; }
+      if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') { inString = true; continue; }
+    if (ch === '{') {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === '}') {
+      if (depth > 0) {
+        depth -= 1;
+        if (depth === 0 && start >= 0) {
+          objects.push(arrayText.slice(start, i + 1));
+          start = -1;
+        }
+      }
+    }
+  }
+  return objects;
+}
+
+function salvageTruncatedMatchesJson(text: string): any | null {
+  const key = text.match(/"matches"\s*:\s*\[/);
+  if (!key || key.index === undefined) return null;
+  const arrayStart = text.indexOf('[', key.index);
+  if (arrayStart < 0) return null;
+  const objects = extractCompleteJsonObjects(text.slice(arrayStart + 1));
+  if (objects.length === 0) return null;
+  const rebuilt = `{"matches":[${objects.join(',')}]}`;
+  return tryParseJson(rebuilt) ?? tryParseJson(repairLooseJson(rebuilt));
+}
+
+/**
+ * Resilient JSON parse for Groq responses: strips fences, repairs loose JSON,
+ * and salvages truncated {"matches":[...]} payloads by keeping complete objects.
+ */
+export function safeParseMatchesJson(rawText: string): any {
+  const content = rawText;
   const cleaned = cleanJsonText(content);
   const candidates: string[] = [cleaned, repairLooseJson(cleaned)];
 
@@ -98,6 +148,12 @@ function parseJsonContent(content: string): any {
     }
   }
 
+  const salvaged = salvageTruncatedMatchesJson(cleaned);
+  if (salvaged) {
+    console.warn('[groq] salvaged truncated matches JSON response');
+    return salvaged;
+  }
+
   const reason = lastError instanceof Error ? lastError.message : String(lastError);
   const preview = cleaned.length > 180 ? `${cleaned.slice(0, 180)}…` : cleaned;
   throw new Error(
@@ -119,6 +175,7 @@ export async function groqChatCompletion(options: GroqChatOptions): Promise<any>
     temperature: options.temperature ?? 0.2,
     ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}),
     ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
+    ...(options.responseFormat ? { response_format: options.responseFormat } : {}),
     messages: options.messages,
   });
 
@@ -146,7 +203,7 @@ export async function groqChatCompletion(options: GroqChatOptions): Promise<any>
       if (typeof content !== 'string' || !content.trim()) {
         throw new Error('Groq returned an empty response');
       }
-      return parseJsonContent(content);
+      return safeParseMatchesJson(content);
     }
 
     const detail =

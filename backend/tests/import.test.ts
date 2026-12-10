@@ -62,8 +62,8 @@ describe('bulk match import (Groq)', () => {
     const requestBody = JSON.parse(String(fetchMock.mock.calls[0][1].body));
     expect(requestBody.model).toBe('qwen/qwen3.8-27b');
     expect(requestBody.reasoning_effort).toBe('low');
-    expect(requestBody.max_tokens).toBe(900);
-    expect(requestBody.response_format).toBeUndefined();
+    expect(requestBody.max_tokens).toBe(4096);
+    expect(requestBody.response_format).toEqual({ type: 'json_object' });
   });
 
   it('retries a Groq 429 response before succeeding', async () => {
@@ -139,7 +139,7 @@ describe('bulk match import (Groq)', () => {
     expect(res.body.matches[0].bodyOddsRaw).toBe('1+95');
   });
 
-  it('returns a readable error when Groq JSON is truncated', async () => {
+  it('salvages truncated Groq JSON when complete match objects exist', async () => {
     const fetchMock = jest.fn();
     fetchMock.mockResolvedValueOnce({
       ok: true,
@@ -147,7 +147,14 @@ describe('bulk match import (Groq)', () => {
       headers: { get: () => null },
       text: async () =>
         JSON.stringify({
-          choices: [{ message: { content: '{"matches":[{"league":"A",' } }],
+          choices: [
+            {
+              message: {
+                content:
+                  '{"matches":[{"league":"MNL","homeTeam":"A","awayTeam":"B","kickoff":"2026-12-08T19:00:00Z","bodyOdds":"1 -80","favoriteSide":"HOME","goalOdds":"2 +95","analysis":"Short read."},{"league":"MNL","homeTeam":"C","awayTeam":"D","kickoff":"2026-12-08T20:00:00Z","bodyOdds":"= -85","favoriteSide":"AWAY","goalOdds":null,"analy',
+              },
+            },
+          ],
         }),
     } as unknown as Response);
     global.fetch = fetchMock as unknown as typeof fetch;
@@ -158,8 +165,33 @@ describe('bulk match import (Groq)', () => {
       .set('Authorization', `Bearer ${admin}`)
       .send({ text: 'A vs B' });
 
+    expect(res.status).toBe(200);
+    expect(res.body.matches).toHaveLength(1);
+    expect(res.body.matches[0]).toMatchObject({ homeTeam: 'A', awayTeam: 'B', bodyOddsRaw: '1-80' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries once then returns readable error when truncated JSON has no complete match', async () => {
+    const truncated = {
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      text: async () => JSON.stringify({ choices: [{ message: { content: '{"matches":[{"league":"A",' } }] }),
+    } as unknown as Response;
+    const fetchMock = jest.fn();
+    fetchMock.mockResolvedValueOnce(truncated);
+    fetchMock.mockResolvedValueOnce(truncated);
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const admin = await adminToken();
+    const res = await request(app)
+      .post('/api/predictions/import/extract')
+      .set('Authorization', `Bearer ${admin}`)
+      .send({ text: 'A vs B' });
+
     expect(res.status).toBe(502);
     expect(res.body.error).toContain('incomplete or invalid JSON');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('extracts a screenshot via one compact Groq vision call', async () => {
@@ -200,8 +232,8 @@ describe('bulk match import (Groq)', () => {
     // Ensure image payload was sent
     const body = JSON.parse(String(fetchMock.mock.calls[0][1].body));
     expect(body.reasoning_effort).toBe('low');
-    expect(body.max_tokens).toBe(900);
-    expect(body.response_format).toBeUndefined();
+    expect(body.max_tokens).toBe(4096);
+    expect(body.response_format).toEqual({ type: 'json_object' });
     const content = body.messages[1].content;
     expect(Array.isArray(content)).toBe(true);
     expect(content.some((part: any) => part.type === 'image_url')).toBe(true);
