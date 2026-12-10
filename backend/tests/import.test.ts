@@ -60,8 +60,8 @@ describe('bulk match import (Groq)', () => {
     expect(String(fetchMock.mock.calls[0][0])).toContain('api.groq.com/openai/v1/chat/completions');
 
     const requestBody = JSON.parse(String(fetchMock.mock.calls[0][1].body));
-    expect(requestBody.model).toBe('qwen/qwen3.8-27b');
-    expect(requestBody.reasoning_effort).toBe('low');
+    expect(requestBody.model).toBe('meta-llama/llama-4-scout-17b-16e-instruct');
+    expect(requestBody.temperature).toBe(0.1);
     expect(requestBody.max_tokens).toBe(4096);
     expect(requestBody.response_format).toEqual({ type: 'json_object' });
   });
@@ -231,7 +231,8 @@ describe('bulk match import (Groq)', () => {
 
     // Ensure image payload was sent
     const body = JSON.parse(String(fetchMock.mock.calls[0][1].body));
-    expect(body.reasoning_effort).toBe('low');
+    expect(body.model).toBe('meta-llama/llama-4-scout-17b-16e-instruct');
+    expect(body.temperature).toBe(0.1);
     expect(body.max_tokens).toBe(4096);
     expect(body.response_format).toEqual({ type: 'json_object' });
     const content = body.messages[1].content;

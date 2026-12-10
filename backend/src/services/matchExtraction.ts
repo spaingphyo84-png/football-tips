@@ -30,28 +30,20 @@ export interface ImportImage {
 }
 
 const DEFAULT_LEAGUE = 'Imported matches';
-const MAX_MATCHES = 25;
+const MAX_MATCHES = 12;
 const MAX_EXTRACT_TOKENS = 4096;
+const EXTRACT_MODELS = [
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'qwen/qwen3.8-27b',
+  'llama-3.2-90b-vision-preview',
+];
 
-const EXTRACT_SYSTEM_PROMPT = `Extract football fixtures from a 555Mix screenshot. Return ONLY a single JSON object (no markdown, no fences, no commentary):
-{"matches":[{"league":"...","homeTeam":"...","awayTeam":"...","kickoff":"ISO-8601","bodyOdds":"= -85 or 1 -80 or null","favoriteSide":"HOME|AWAY|null","goalOdds":"2 +95 or null","analysis":"brief read"}]}
-Rules:
-- The root MUST be an object with a "matches" array.
-- Myanmar odds: "=" = level; "= -85" = line 0, -85%; "1 -80" = line 1, -80%; "2 +95" = line 2, +95%. Spaces are allowed.
-- Copy odds exactly as shown; null when not visible.
-- CRITICAL 555Mix layout: the team GIVING the body handicap is the favorite and is highlighted (orange/green) with the odds box shown next to THAT team. Read the screenshot carefully to decide which side owns the odds.
-  - If the odds/handicap box is on the LEFT / home-team side, set favoriteSide to "HOME".
-  - If the odds/handicap box is on the RIGHT / away-team side, set favoriteSide to "AWAY".
-  - The away team can absolutely be the favorite. NEVER assume home is favorite.
-  - If body odds are not visible or you cannot tell, set favoriteSide to null.
-- Do not invent teams or odds.
-- If the date is missing but a time is shown, assume the next plausible date (Asia/Yangon) and return ISO-8601.
-- analysis must be under 10 words per match (a very brief read only).
-- Keep output compact so the JSON is never truncated. No extra keys.
-- Return valid JSON only. If a field is uncertain use null, but never break JSON.`;
+const EXTRACT_SYSTEM_PROMPT = `Extract 555Mix football fixtures from the screenshot. Return ONLY valid JSON:
+{"matches":[{"league":"string","homeTeam":"string","awayTeam":"string","kickoff":"ISO-8601","bodyOdds":"= -85|null","goalOdds":"2 +95|null","favoriteSide":"HOME|AWAY|null"}]}
+Rules: max 12 matches. Copy odds exactly (null if unclear). favoriteSide is the team holding the handicap/odds box (away can be favorite). Never invent teams/odds. Missing date+known time => next plausible Asia/Yangon ISO-8601. No markdown, no extra keys.`;
 
 const EXTRACT_USER_PROMPT =
-  'Extract every fixture with league, teams, kickoff, bodyOdds, favoriteSide (which side holds the handicap/odds box in 555Mix), goalOdds and a one-sentence analysis. Do NOT assume home is favorite. JSON only.';
+  'Extract up to 12 fixtures from this 555Mix image. Return JSON only.';
 
 function defaultKickoff(now: Date): string {
   return new Date(now.getTime() + 3 * 60 * 60 * 1000).toISOString();
@@ -134,39 +126,74 @@ function normalizeAiMatches(raw: any, provider: string, now: Date): MatchExtract
 
 function isInvalidJsonError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
-  return /invalid json|incomplete|unterminated|expected/i.test(msg);
+  return /invalid json|incomplete|unterminated|expected|position \d+/i.test(msg);
+}
+
+function isModelOrFormatError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /model|response_format|json_object|unsupported|not found|does not exist|vision|image/i.test(msg);
 }
 
 async function groqChat(messages: unknown[]): Promise<any> {
-  const base = {
-    messages,
-    temperature: 0,
-    maxTokens: MAX_EXTRACT_TOKENS,
-    reasoningEffort: 'low' as const,
-    timeoutMs: 60000,
-  };
+  let lastErr: unknown;
 
-  const run = async (withJsonMode: boolean) =>
-    groqChatCompletion(withJsonMode ? { ...base, responseFormat: { type: 'json_object' as const } } : base);
+  for (const model of EXTRACT_MODELS) {
+    const base = {
+      model,
+      messages,
+      temperature: 0.1,
+      maxTokens: MAX_EXTRACT_TOKENS,
+      timeoutMs: 60000,
+    };
+    const run = async (withJsonMode: boolean) =>
+      groqChatCompletion(withJsonMode ? { ...base, responseFormat: { type: 'json_object' as const } } : base);
 
-  try {
-    return await run(true);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    // Some models/endpoints reject response_format; retry once without it.
-    if (/response_format|json_object|unsupported/i.test(msg) && !isInvalidJsonError(err)) {
-      console.warn('[extract] response_format unsupported, retrying without JSON mode...');
-      return run(false);
+    try {
+      return await run(true);
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+
+      // response_format unsupported for this model -> retry same model without JSON mode
+      if (/response_format|json_object|unsupported/i.test(msg) && !isInvalidJsonError(err)) {
+        try {
+          console.warn(`[extract] ${model} lacks JSON mode, retrying without response_format...`);
+          return await run(false);
+        } catch (err2) {
+          lastErr = err2;
+          if (isInvalidJsonError(err2)) {
+            console.warn(`[extract] ${model} returned invalid JSON, retrying once...`);
+            try { return await run(false); } catch (err3) { lastErr = err3; /* fall through to next model */ }
+          }
+          if (isModelOrFormatError(err2)) continue;
+          throw err2;
+        }
+      }
+
+      // malformed/truncated JSON -> one retry on same model, then surface error (don't mask as model issue)
+      if (isInvalidJsonError(err)) {
+        console.warn(`[extract] ${model} returned invalid/truncated JSON, retrying once...`);
+        try { return await run(true); } catch (err2) {
+          lastErr = err2;
+          const msg2 = err2 instanceof Error ? err2.message : String(err2);
+          if (/response_format|json_object|unsupported/i.test(msg2) && !isInvalidJsonError(err2)) {
+            try { return await run(false); } catch (err3) { lastErr = err3; throw err3; }
+          }
+          throw err2;
+        }
+      }
+
+      // model not available / not vision-capable -> try next fallback model
+      if (isModelOrFormatError(err)) {
+        console.warn(`[extract] model ${model} unavailable for this request, trying fallback...`);
+        continue;
+      }
+
+      throw err;
     }
-    // One retry on malformed/truncated JSON (salvage runs inside parser first).
-    if (!isInvalidJsonError(err)) throw err;
-    console.warn('[extract] Groq returned invalid/truncated JSON, retrying once...');
-    return run(true).catch(async (err2) => {
-      const msg2 = err2 instanceof Error ? err2.message : String(err2);
-      if (/response_format|json_object|unsupported/i.test(msg2) && !isInvalidJsonError(err2)) return run(false);
-      throw err2;
-    });
   }
+
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? 'Match extraction failed'));
 }
 
 async function extractWithGroqText(text: string, now: Date): Promise<MatchExtractionResult> {

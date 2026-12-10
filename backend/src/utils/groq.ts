@@ -106,15 +106,46 @@ function extractCompleteJsonObjects(arrayText: string): string[] {
   return objects;
 }
 
+function parseObjectCandidate(candidate: string): any | null {
+  return tryParseJson(candidate) ?? tryParseJson(repairLooseJson(candidate));
+}
+
 function salvageTruncatedMatchesJson(text: string): any | null {
   const key = text.match(/"matches"\s*:\s*\[/);
   if (!key || key.index === undefined) return null;
   const arrayStart = text.indexOf('[', key.index);
   if (arrayStart < 0) return null;
-  const objects = extractCompleteJsonObjects(text.slice(arrayStart + 1));
-  if (objects.length === 0) return null;
-  const rebuilt = `{"matches":[${objects.join(',')}]}`;
-  return tryParseJson(rebuilt) ?? tryParseJson(repairLooseJson(rebuilt));
+
+  const rawObjects = extractCompleteJsonObjects(text.slice(arrayStart + 1));
+  const validObjects: string[] = [];
+  for (const obj of rawObjects) {
+    const parsed = parseObjectCandidate(obj);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      // keep canonical JSON for the valid object
+      validObjects.push(JSON.stringify(parsed));
+    }
+  }
+
+  // If no fully-parseable object was found, try stripping back to previous valid "}," boundary.
+  if (validObjects.length === 0) {
+    const tail = text.slice(arrayStart + 1);
+    let cut = tail.lastIndexOf('},');
+    while (cut > 0) {
+      const attempt = `{"matches":[${tail.slice(0, cut + 1)}]}`;
+      const parsed = tryParseJson(attempt) ?? tryParseJson(repairLooseJson(attempt));
+      if (parsed && Array.isArray(parsed.matches) && parsed.matches.length > 0) return parsed;
+      cut = tail.lastIndexOf('},', cut - 1);
+    }
+    return null;
+  }
+
+  // Also guard against a trailing malformed object after the last complete one by rebuilding only valids.
+  for (let end = validObjects.length; end > 0; end -= 1) {
+    const rebuilt = `{"matches":[${validObjects.slice(0, end).join(',')}]}`;
+    const parsed = tryParseJson(rebuilt);
+    if (parsed && Array.isArray(parsed.matches)) return parsed;
+  }
+  return null;
 }
 
 /**
