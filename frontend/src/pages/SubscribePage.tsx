@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { Link } from 'react-router-dom';
 import { api } from '../api/client';
-import type { Payment, PaymentMethod, Plan } from '../api/types';
+import type { Payment, PaymentAccounts, PaymentMethod, Plan } from '../api/types';
 import { CheckIcon } from '../components/icons';
 import { ErrorState, Spinner } from '../components/Spinner';
 import { useAuth } from '../contexts/AuthContext';
@@ -14,10 +14,53 @@ interface PlansResponse {
   plans: Plan[];
 }
 
+interface PaymentAccountsResponse {
+  accounts: PaymentAccounts;
+}
+
 interface PaymentForm {
   method: PaymentMethod;
   transactionRef: string;
   amount: number;
+}
+
+function AccountRow({ provider, name, number }: { provider: string; name?: string; number?: string }) {
+  const { t } = useI18n();
+  const [copied, setCopied] = useState(false);
+  const hasNumber = Boolean(number && number.trim());
+  const copy = async () => {
+    if (!hasNumber || !number) return;
+    try {
+      await navigator.clipboard.writeText(number);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // ignore
+    }
+  };
+  return (
+    <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-950">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">{provider}</p>
+          <p className="mt-1 truncate text-sm font-medium text-slate-900 dark:text-slate-100">
+            {name?.trim() || <span className="text-slate-400">{t('subscribe.accounts.notSet')}</span>}
+          </p>
+          <p className="mt-0.5 font-mono text-sm text-slate-700 dark:text-slate-200">
+            {number?.trim() || <span className="font-sans text-slate-400">{t('subscribe.accounts.notSet')}</span>}
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn btn-secondary shrink-0 px-3 py-1.5 text-xs"
+          onClick={copy}
+          disabled={!hasNumber}
+        >
+          {copied ? t('subscribe.accounts.copied') : t('subscribe.accounts.copy')}
+        </button>
+      </div>
+    </div>
+  );
 }
 
 export function SubscribePage() {
@@ -33,6 +76,12 @@ export function SubscribePage() {
     queryKey: ['plans'],
     queryFn: () => api.get<PlansResponse>('/api/plans'),
   });
+
+  const accountsQuery = useQuery({
+    queryKey: ['paymentAccounts'],
+    queryFn: () => api.get<PaymentAccountsResponse>('/api/settings/payment-accounts'),
+  });
+  const accounts = accountsQuery.data?.accounts;
 
   const plans = plansQuery.data?.plans ?? [];
   const selectedPlan = plans.find((plan) => plan.id === selectedPlanId) ?? null;
@@ -177,6 +226,15 @@ export function SubscribePage() {
 
       <form className="card max-w-2xl space-y-4 p-6" onSubmit={onSubmit}>
         <h2 className="text-lg font-bold">{t('subscribe.choosePlan')}</h2>
+
+        <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-900/40">
+          <p className="text-sm font-semibold">{t('subscribe.accounts.title')}</p>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{t('subscribe.accounts.subtitle')}</p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <AccountRow provider="KBZPay" name={accounts?.kpayName} number={accounts?.kpayNumber} />
+            <AccountRow provider="WavePay" name={accounts?.wavepayName} number={accounts?.wavepayNumber} />
+          </div>
+        </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div>

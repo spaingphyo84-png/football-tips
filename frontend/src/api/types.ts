@@ -249,6 +249,13 @@ export interface SkippedPredictionsResponse {
   predictions: Prediction[];
 }
 
+export interface PaymentAccounts {
+  kpayNumber: string;
+  kpayName: string;
+  wavepayNumber: string;
+  wavepayName: string;
+}
+
 export interface AuthResponse {
   token: string;
   user: User;

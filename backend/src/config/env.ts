@@ -56,4 +56,10 @@ export const env = {
     adminChatId: process.env.TELEGRAM_ADMIN_CHAT_ID ?? '',
     freeChannelId: process.env.TELEGRAM_FREE_CHANNEL_ID ?? '',
   },
+  payment: {
+    kpayNumber: process.env.KPAY_NUMBER ?? '',
+    kpayName: process.env.KPAY_NAME ?? '',
+    wavepayNumber: process.env.WAVEPAY_NUMBER ?? '',
+    wavepayName: process.env.WAVEPAY_NAME ?? '',
+  },
 };

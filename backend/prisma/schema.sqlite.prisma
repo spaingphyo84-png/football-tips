@@ -129,3 +129,13 @@ model Prediction {
   @@index([isSkipped])
   @@index([resultStatus])
 }
+
+model PaymentSetting {
+  id            String   @id @default("default")
+  kpayNumber    String?
+  kpayName      String?
+  wavepayNumber String?
+  wavepayName   String?
+  updatedAt     DateTime @updatedAt
+  createdAt     DateTime @default(now())
+}

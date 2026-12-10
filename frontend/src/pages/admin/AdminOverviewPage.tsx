@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../../api/client';
-import type { Payment, StatsResult, User } from '../../api/types';
+import type { Payment, PaymentAccounts, StatsResult, User } from '../../api/types';
 import { PaymentBadge } from '../../components/Badge';
 import { ErrorState, Spinner } from '../../components/Spinner';
 import { useI18n } from '../../contexts/I18nContext';
@@ -36,6 +36,89 @@ function currentBettingDay(): string {
     shifted.setUTCDate(shifted.getUTCDate() - 1);
   }
   return `${shifted.toISOString().slice(0, 10)} 12:00 MMT`;
+}
+
+
+interface PaymentAccountsResponse { accounts: PaymentAccounts }
+
+function PaymentAccountsPanel() {
+  const { t } = useI18n();
+  const queryClient = useQueryClient();
+  const [form, setForm] = useState<PaymentAccounts>({
+    kpayNumber: '', kpayName: '', wavepayNumber: '', wavepayName: '',
+  });
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const query = useQuery({
+    queryKey: ['paymentAccounts'],
+    queryFn: () => api.get<PaymentAccountsResponse>('/api/settings/payment-accounts'),
+  });
+
+  useEffect(() => {
+    if (query.data?.accounts) setForm(query.data.accounts);
+  }, [query.data]);
+
+  const saveMutation = useMutation({
+    mutationFn: (payload: PaymentAccounts) =>
+      api.put<PaymentAccountsResponse>('/api/settings/payment-accounts', payload),
+    onSuccess: (data) => {
+      setForm(data.accounts);
+      setError(null);
+      setMessage(t('admin.paymentAccounts.saved'));
+      void queryClient.invalidateQueries({ queryKey: ['paymentAccounts'] });
+    },
+    onError: (err) => { setMessage(null); setError((err as Error).message); },
+  });
+
+  const onChange = (key: keyof PaymentAccounts) => (e: React.ChangeEvent<HTMLInputElement>) =>
+    setForm((f) => ({ ...f, [key]: e.target.value }));
+
+  return (
+    <section className="card space-y-4 p-5">
+      <div className="space-y-1">
+        <h2 className="text-lg font-bold">{t('admin.paymentAccounts.title')}</h2>
+        <p className="text-sm text-slate-500 dark:text-slate-400">{t('admin.paymentAccounts.subtitle')}</p>
+      </div>
+
+      {query.isLoading ? (
+        <div className="flex justify-center py-6"><Spinner className="h-6 w-6" /></div>
+      ) : (
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-3 rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+            <p className="text-sm font-semibold text-blue-700 dark:text-blue-300">KBZPay</p>
+            <div>
+              <label className="label text-xs">{t('admin.paymentAccounts.phone')}</label>
+              <input className="input" value={form.kpayNumber} onChange={onChange('kpayNumber')} placeholder="09xxxxxxxxx" />
+            </div>
+            <div>
+              <label className="label text-xs">{t('admin.paymentAccounts.name')}</label>
+              <input className="input" value={form.kpayName} onChange={onChange('kpayName')} placeholder="Account name" />
+            </div>
+          </div>
+          <div className="space-y-3 rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+            <p className="text-sm font-semibold text-amber-600 dark:text-amber-300">WavePay</p>
+            <div>
+              <label className="label text-xs">{t('admin.paymentAccounts.phone')}</label>
+              <input className="input" value={form.wavepayNumber} onChange={onChange('wavepayNumber')} placeholder="09xxxxxxxxx" />
+            </div>
+            <div>
+              <label className="label text-xs">{t('admin.paymentAccounts.name')}</label>
+              <input className="input" value={form.wavepayName} onChange={onChange('wavepayName')} placeholder="Account name" />
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="flex items-center gap-3">
+        <button type="button" className="btn btn-primary" onClick={() => saveMutation.mutate(form)} disabled={saveMutation.isPending || query.isLoading}>
+          {saveMutation.isPending ? t('common.loading') : t('admin.paymentAccounts.save')}
+        </button>
+        {message && <span className="text-sm font-medium text-brand-700 dark:text-brand-300">{message}</span>}
+        {error && <span className="text-sm font-medium text-rose-600 dark:text-rose-300">{error}</span>}
+      </div>
+    </section>
+  );
 }
 
 function DailyMaintenancePanel() {
@@ -233,6 +316,8 @@ export function AdminOverviewPage() {
       </div>
 
       <DailyMaintenancePanel />
+
+      <PaymentAccountsPanel />
 
       <SkippedGamesPanel />
 
