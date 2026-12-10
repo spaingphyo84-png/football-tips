@@ -1,14 +1,12 @@
-// Prisma schema for the Football Tips backend.
-// SQLite in development/testing; switch provider to "postgresql" for production.
-// NOTE: SQLite does not support native enums, so status/role fields are strings
-// validated at the application layer.
+// Prisma schema for the Football Tips backend (PostgreSQL / Neon production).
+// Status/role fields remain strings validated at the application layer.
 
 generator client {
   provider = "prisma-client-js"
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 

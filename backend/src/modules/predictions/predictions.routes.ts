@@ -13,6 +13,7 @@ import { refreshBankerFlag } from '../../services/banker';
 import { uploadImportImage } from '../../middleware/upload';
 import { ApiError } from '../../middleware/error';
 import { bettingCycleLabel, bettingCycleStart } from '../../utils/bettingDay';
+import { broadcastFreePicks } from '../../services/telegram';
 
 export const predictionsRouter = Router();
 
@@ -601,6 +602,7 @@ predictionsRouter.post(
       for (const prediction of created) {
         prediction.isBanker = prediction.id === bankerId;
       }
+      void broadcastFreePicks(created);
       res.status(201).json({
         predictions: created.map((prediction) => serializePrediction(prediction, true)),
         count: created.length,
@@ -725,6 +727,7 @@ predictionsRouter.post(
       const published = created.filter((prediction) => !prediction.isSkipped);
       const skipped = created.filter((prediction) => prediction.isSkipped);
 
+      void broadcastFreePicks(published);
       res.status(201).json({
         predictions: published.map((prediction) => serializePrediction(prediction, true)),
         count: published.length,

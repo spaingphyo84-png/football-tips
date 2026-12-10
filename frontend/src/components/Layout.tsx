@@ -1,7 +1,27 @@
-import { Outlet } from 'react-router-dom';
+import { Link, Outlet } from 'react-router-dom';
 import { useI18n } from '../contexts/I18nContext';
+import { useAuth } from '../contexts/AuthContext';
 import { BallIcon } from './icons';
 import { Navbar } from './Navbar';
+
+function VipExpiryBanner() {
+  const { user } = useAuth();
+  const { t } = useI18n();
+  if (!user || !user.vipActive || !user.vipExpiresAt) return null;
+  const msLeft = new Date(user.vipExpiresAt).getTime() - Date.now();
+  if (msLeft <= 0 || msLeft > 48 * 60 * 60 * 1000) return null;
+  const hoursLeft = Math.max(1, Math.ceil(msLeft / (60 * 60 * 1000)));
+  return (
+    <div className="border-b border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-200">
+      <div className="container-page flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+        <p>{t('vip.expiringSoon', { hours: hoursLeft })}</p>
+        <Link to="/subscribe" className="font-semibold underline underline-offset-2">
+          {t('vip.renewNow')}
+        </Link>
+      </div>
+    </div>
+  );
+}
 
 export function Layout() {
   const { t } = useI18n();
@@ -10,6 +30,7 @@ export function Layout() {
   return (
     <div className="flex min-h-screen flex-col">
       <Navbar />
+      <VipExpiryBanner />
       <main className="flex-1 py-8">
         <Outlet />
       </main>

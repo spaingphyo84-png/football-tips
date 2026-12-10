@@ -51,4 +51,9 @@ export const env = {
     finishedLookbackDays: positiveNumber(process.env.FOOTBALL_FINISHED_LOOKBACK_DAYS, 10),
     resultCheckIntervalMinutes: positiveNumber(process.env.RESULT_CHECK_INTERVAL_MINUTES, 30),
   },
+  telegram: {
+    botToken: process.env.TELEGRAM_BOT_TOKEN ?? '',
+    adminChatId: process.env.TELEGRAM_ADMIN_CHAT_ID ?? '',
+    freeChannelId: process.env.TELEGRAM_FREE_CHANNEL_ID ?? '',
+  },
 };

@@ -7,21 +7,21 @@
   "scripts": {
     "dev": "ts-node-dev --respawn --transpile-only src/server.ts",
     "build": "tsc -p tsconfig.json",
-    "start": "npm run prisma:migrate:deploy && node dist/server.js",
+    "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "prisma:generate": "prisma generate",
     "prisma:push": "prisma db push",
     "prisma:migrate": "prisma migrate dev",
-    "seed": "ts-node prisma/seed.ts",
-    "pretest": "prisma generate",
+    "seed": "ts-node --transpile-only prisma/seed.ts",
+    "pretest": "prisma generate --schema prisma/schema.sqlite.prisma",
     "test": "jest --runInBand",
-    "prisma:generate:prod": "prisma generate --schema prisma/postgres/schema.prisma",
-    "prisma:migrate:deploy": "prisma migrate deploy --schema prisma/postgres/schema.prisma",
-    "build:prod": "npm run prisma:generate:prod && tsc -p tsconfig.json",
-    "seed:prod": "npm run prisma:generate:prod && ts-node prisma/seed.ts"
+    "prisma:generate:prod": "prisma generate --schema prisma/schema.prisma",
+    "prisma:migrate:deploy": "prisma migrate deploy --schema prisma/schema.prisma",
+    "build:prod": "npm run prisma:generate && tsc -p tsconfig.json",
+    "seed:prod": "node --require ts-node/register/transpile-only prisma/seed.ts"
   },
   "prisma": {
-    "seed": "ts-node prisma/seed.ts"
+    "seed": "ts-node --transpile-only prisma/seed.ts"
   },
   "dependencies": {
     "@prisma/client": "^5.22.0",

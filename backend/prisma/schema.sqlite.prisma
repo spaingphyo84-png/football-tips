@@ -1,0 +1,131 @@
+// Prisma schema for the Football Tips backend (PostgreSQL / Neon production).
+// Status/role fields remain strings validated at the application layer.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  passwordHash String
+  // "FREE" | "VIP" | "ADMIN"
+  role         String    @default("FREE")
+  vipExpiresAt DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  payments         Payment[] @relation("UserPayments")
+  reviewedPayments Payment[] @relation("ReviewedPayments")
+}
+
+model Plan {
+  id           String    @id @default(cuid())
+  name         String    @unique
+  durationDays Int
+  priceMMK     Int
+  active       Boolean   @default(true)
+  createdAt    DateTime  @default(now())
+
+  payments Payment[]
+}
+
+model Payment {
+  id              String    @id @default(cuid())
+  userId          String
+  planId          String
+  amountMMK       Int
+  // "KBZPAY" | "WAVEPAY"
+  method          String
+  transactionRef  String
+  receiptPath     String?
+  // "PENDING" | "APPROVED" | "REJECTED"
+  status          String    @default("PENDING")
+  reviewedById    String?
+  reviewedAt      DateTime?
+  rejectionReason String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  user       User  @relation("UserPayments", fields: [userId], references: [id])
+  plan       Plan  @relation(fields: [planId], references: [id])
+  reviewedBy User? @relation("ReviewedPayments", fields: [reviewedById], references: [id])
+
+  @@index([userId])
+  @@index([status])
+}
+
+model Match {
+  id        String   @id @default(cuid())
+  league    String
+  homeTeam  String
+  awayTeam  String
+  kickoff   DateTime
+  // "SCHEDULED" | "FINISHED" | "VOID"
+  status    String   @default("SCHEDULED")
+  homeScore Int?
+  awayScore Int?
+  // Human-readable result recorded by the auto-check job (e.g. "2 - 1").
+  finalScore String?
+  // Set when the 12:00 PM MMT daily cycle archives this match off the Home feed.
+  archivedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  predictions Prediction[]
+
+  @@index([archivedAt])
+  @@index([kickoff])
+}
+
+model Prediction {
+  id       String    @id @default(cuid())
+  matchId  String
+  // HOME_WIN | DRAW | AWAY_WIN | OVER | UNDER | BTTS_YES | BTTS_NO | ASIAN_HANDICAP
+  tipType  String
+  tip      String
+  confidence Int
+  analysis String
+  // AI-predicted final score (e.g. "2 - 1") and recommended pick summary.
+  predictedScore   String?
+  recommendedPick  String?
+  isFree   Boolean   @default(false)
+  // Highest-confidence pick of the current 12:00 PM MMT cycle ("Banker of the Day").
+  isBanker Boolean   @default(false)
+  // Risky match auto-skipped during screenshot auto-publish (confidence < 72).
+  isSkipped Boolean  @default(false)
+  publishedAt DateTime @default(now())
+
+  // Myanmar Body (Asian Handicap) odds — raw + normalized
+  bodyOddsRaw     String?
+  bodyGoalLine    Int?
+  bodyModifierPct Float?
+  // "HOME" | "AWAY"
+  bodySelection   String?
+
+  // Myanmar Goal Total odds — raw + normalized
+  goalTotalRaw    String?
+  goalGoalLine    Int?
+  goalModifierPct Float?
+  // "OVER" | "UNDER"
+  goalTotalSide   String?
+
+  // "PENDING" | "WIN" | "HALF_WIN" | "LOSS" | "HALF_LOSS" | "PUSH" | "VOID"
+  resultStatus String    @default("PENDING")
+  profitUnits  Float?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  @@index([matchId])
+  @@index([isFree])
+  @@index([isBanker])
+  @@index([isSkipped])
+  @@index([resultStatus])
+}

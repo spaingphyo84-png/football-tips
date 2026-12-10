@@ -6,10 +6,12 @@ import { prisma } from '../../lib/prisma';
 import { authenticate, requireRole } from '../../middleware/auth';
 import { handleValidation } from '../../middleware/validate';
 import { uploadReceipt, uploadRoot } from '../../middleware/upload';
+import { notifyAdminNewPayment } from '../../services/telegram';
+import { reviewPayment } from '../../services/paymentReview';
 
 export const paymentsRouter = Router();
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+
 
 // ---- User: submit a manual payment ----
 
@@ -39,9 +41,13 @@ paymentsRouter.post(
         receiptPath: req.file ? req.file.path : null,
         status: 'PENDING',
       },
-      include: { plan: true },
+      include: {
+        plan: true,
+        user: { select: { id: true, email: true, role: true, vipExpiresAt: true } },
+      },
     });
 
+    void notifyAdminNewPayment(payment);
     res.status(201).json({ payment });
   }
 );
@@ -78,50 +84,16 @@ paymentsRouter.post(
   param('id').isString().notEmpty(),
   handleValidation,
   async (req, res) => {
-    const payment = await prisma.payment.findUnique({
-      where: { id: req.params.id },
-      include: { plan: true, user: true },
+    const result = await reviewPayment({
+      paymentId: req.params.id,
+      decision: 'APPROVED',
+      reviewerId: req.user!.id,
     });
-    if (!payment) {
-      res.status(404).json({ error: 'Payment not found' });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error ?? 'Failed to approve payment' });
       return;
     }
-    if (payment.status !== 'PENDING') {
-      res.status(400).json({ error: `Payment is already ${payment.status}` });
-      return;
-    }
-
-    const now = new Date();
-    // Stacking renewal: extend from the later of now or the current expiry.
-    const base =
-      payment.user.vipExpiresAt && payment.user.vipExpiresAt.getTime() > now.getTime()
-        ? payment.user.vipExpiresAt
-        : now;
-    const newExpiry = new Date(base.getTime() + payment.plan.durationDays * DAY_MS);
-
-    const [updatedPayment, updatedUser] = await prisma.$transaction([
-      prisma.payment.update({
-        where: { id: payment.id },
-        data: {
-          status: 'APPROVED',
-          reviewedById: req.user!.id,
-          reviewedAt: now,
-          rejectionReason: null,
-        },
-        include: { plan: true },
-      }),
-      prisma.user.update({
-        where: { id: payment.userId },
-        data: {
-          // Never downgrade an admin who happens to buy/renew a VIP plan.
-          role: payment.user.role === 'ADMIN' ? 'ADMIN' : 'VIP',
-          vipExpiresAt: newExpiry,
-        },
-        select: { id: true, email: true, role: true, vipExpiresAt: true },
-      }),
-    ]);
-
-    res.json({ payment: updatedPayment, user: updatedUser });
+    res.json({ payment: result.payment, user: result.user });
   }
 );
 
@@ -133,28 +105,17 @@ paymentsRouter.post(
   body('reason').optional({ nullable: true }).isString(),
   handleValidation,
   async (req, res) => {
-    const payment = await prisma.payment.findUnique({ where: { id: req.params.id } });
-    if (!payment) {
-      res.status(404).json({ error: 'Payment not found' });
-      return;
-    }
-    if (payment.status !== 'PENDING') {
-      res.status(400).json({ error: `Payment is already ${payment.status}` });
-      return;
-    }
-
-    const updated = await prisma.payment.update({
-      where: { id: payment.id },
-      data: {
-        status: 'REJECTED',
-        reviewedById: req.user!.id,
-        reviewedAt: new Date(),
-        rejectionReason: req.body.reason ?? null,
-      },
-      include: { plan: true },
+    const result = await reviewPayment({
+      paymentId: req.params.id,
+      decision: 'REJECTED',
+      reviewerId: req.user!.id,
+      reason: req.body.reason ?? null,
     });
-
-    res.json({ payment: updated });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error ?? 'Failed to reject payment' });
+      return;
+    }
+    res.json({ payment: result.payment });
   }
 );
 

@@ -50,6 +50,10 @@ export interface ResultCheckSummary {
   notes?: string;
 }
 
+export interface VipExpirySummary {
+  expired: number;
+}
+
 function requiredApiKey(): string {
   const key = env.football.apiKey.trim();
   if (!key) throw new Error('FOOTBALL_DATA_API_KEY is not configured.');
@@ -205,6 +209,20 @@ function pickCandidate(
 }
 
 /**
+ * Downgrade expired VIP users back to FREE. ADMIN accounts are never downgraded.
+ */
+export async function expireVipUsers(now: Date = new Date()): Promise<VipExpirySummary> {
+  const result = await prisma.user.updateMany({
+    where: {
+      role: 'VIP',
+      vipExpiresAt: { not: null, lt: now },
+    },
+    data: { role: 'FREE' },
+  });
+  return { expired: result.count };
+}
+
+/**
  * Reconcile recently finished football-data.org fixtures with our published
  * matches, record the final score and settle every attached prediction.
  */
@@ -322,6 +340,7 @@ export async function runResultCheck(now: Date = new Date()): Promise<ResultChec
 
 let resultTimer: NodeJS.Timeout | null = null;
 let archiveTimer: NodeJS.Timeout | null = null;
+let vipExpiryTimer: NodeJS.Timeout | null = null;
 let schedulerStarted = false;
 
 function log(scope: string, message: string): void {
@@ -354,6 +373,17 @@ async function safeResultCheck(): Promise<void> {
   }
 }
 
+async function safeVipExpiry(): Promise<void> {
+  try {
+    const summary = await expireVipUsers();
+    if (summary.expired > 0) {
+      log('vip', `Downgraded ${summary.expired} expired VIP user(s) to FREE.`);
+    }
+  } catch (err) {
+    log('vip', `VIP expiry check failed: ${(err as Error).message}`);
+  }
+}
+
 function scheduleDailyArchive(): void {
   const next = nextBettingCycleStart(new Date());
   const delay = Math.max(1000, next.getTime() - Date.now() + 5000);
@@ -372,22 +402,26 @@ export function startMaintenanceScheduler(): void {
   schedulerStarted = true;
 
   void safeArchive();
+  void safeVipExpiry();
   setTimeout(() => void safeResultCheck(), 5000);
 
   const intervalMs = Math.max(1, env.football.resultCheckIntervalMinutes) * 60 * 1000;
   resultTimer = setInterval(() => void safeResultCheck(), intervalMs);
+  vipExpiryTimer = setInterval(() => void safeVipExpiry(), 60 * 60 * 1000);
   scheduleDailyArchive();
 
   log(
     'scheduler',
-    `Started: archive at 12:00 MMT daily, results every ${env.football.resultCheckIntervalMinutes} min.`
+    `Started: archive at 12:00 MMT daily, results every ${env.football.resultCheckIntervalMinutes} min, VIP expiry hourly.`
   );
 }
 
 export function stopMaintenanceScheduler(): void {
   if (resultTimer) clearInterval(resultTimer);
   if (archiveTimer) clearTimeout(archiveTimer);
+  if (vipExpiryTimer) clearInterval(vipExpiryTimer);
   resultTimer = null;
   archiveTimer = null;
+  vipExpiryTimer = null;
   schedulerStarted = false;
 }

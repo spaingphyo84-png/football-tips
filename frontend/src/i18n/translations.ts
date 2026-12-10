@@ -393,6 +393,9 @@ const en: Record<string, string> = {
   'footer.rights': 'All rights reserved.',
   'footer.disclaimer': 'Bet responsibly. Tips are opinions, not guarantees.',
 
+  'vip.expiringSoon': 'Your VIP expires in about {hours} hour(s). Renew to keep full access.',
+  'vip.renewNow': 'Renew now',
+
   'notfound.title': 'Page not found',
   'notfound.subtitle': "The page you're looking for doesn't exist.",
   'notfound.cta': 'Back to home',
@@ -786,6 +789,9 @@ const my: Record<string, string> = {
 
   'footer.rights': 'မူပိုင်ခွင့် အားလုံး လက်ဝယ်ရှိသည်။',
   'footer.disclaimer': 'တာဝန်ရှိစွာ လောင်းကစားပါ။ အကြံပြုချက်များသည် ထင်မြင်ချက်များဖြစ်ပြီး အာမခံချက် မဟုတ်ပါ။',
+
+  'vip.expiringSoon': 'သင့် VIP သက်တမ်းသည် နာရီ {hours} ခန့်အတွင်း သက်တမ်းကုန်ပါမည်။ ဆက်လက်အသုံးပြုရန် သက်တမ်းတိုးပါ။',
+  'vip.renewNow': 'သက်တမ်းတိုးရန်',
 
   'notfound.title': 'စာမျက်နှာ မတွေ့ပါ',
   'notfound.subtitle': 'သင်ရှာနေသော စာမျက်နှာ မရှိပါ။',
