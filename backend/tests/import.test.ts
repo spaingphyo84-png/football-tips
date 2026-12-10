@@ -1,4 +1,4 @@
-import { adminToken, app, request } from './helpers';
+import { adminToken, app, createPrediction, request } from './helpers';
 
 const originalFetch = global.fetch;
 
@@ -63,7 +63,7 @@ describe('bulk match import (Groq)', () => {
     expect(requestBody.model).toBe('qwen/qwen3.8-27b');
     expect(requestBody.reasoning_effort).toBe('low');
     expect(requestBody.max_tokens).toBe(900);
-    expect(requestBody.response_format).toEqual({ type: 'json_object' });
+    expect(requestBody.response_format).toBeUndefined();
   });
 
   it('retries a Groq 429 response before succeeding', async () => {
@@ -201,7 +201,7 @@ describe('bulk match import (Groq)', () => {
     const body = JSON.parse(String(fetchMock.mock.calls[0][1].body));
     expect(body.reasoning_effort).toBe('low');
     expect(body.max_tokens).toBe(900);
-    expect(body.response_format).toEqual({ type: 'json_object' });
+    expect(body.response_format).toBeUndefined();
     const content = body.messages[1].content;
     expect(Array.isArray(content)).toBe(true);
     expect(content.some((part: any) => part.type === 'image_url')).toBe(true);
@@ -351,7 +351,7 @@ describe("today's fixtures and auto-publish (football-data.org + Groq)", () => {
     const body = JSON.parse(String(fetchMock.mock.calls[0][1].body));
     expect(body.model).toBe('openai/gpt-oss-120b');
     expect(body.max_tokens).toBe(800);
-    expect(body.response_format).toEqual({ type: 'json_object' });
+    expect(body.response_format).toBeUndefined();
   });
 
   it('tags the first three auto-published picks as free and the rest VIP', async () => {
@@ -359,7 +359,7 @@ describe("today's fixtures and auto-publish (football-data.org + Groq)", () => {
       groqResponse({
         tipType: 'HOME_WIN',
         tip: 'Home win',
-        confidence: 66,
+        confidence: 75,
         analysis: 'အိမ်ကွင်း အားသာချက်။',
         predictedScore: '2 - 0',
         recommendedPick: 'အိမ်ကွင်းကို ရွေးပါ',
@@ -402,6 +402,142 @@ describe("today's fixtures and auto-publish (football-data.org + Groq)", () => {
     expect(vip.analysis).toBeNull();
     expect(vip.recommendedPick).toBeNull();
     expect(vip.predictedScore).toBeNull();
+  });
+
+  it('auto-skips low-confidence risky picks and keeps them out of the public feed', async () => {
+    const stamp = Date.now();
+    const fetchMock = jest.fn();
+    fetchMock
+      .mockResolvedValueOnce(
+        groqResponse({
+          tipType: 'HOME_WIN',
+          tip: 'Strong home win',
+          confidence: 92,
+          analysis: 'Strong home form.',
+          predictedScore: '2 - 0',
+          recommendedPick: 'Home win',
+        })
+      )
+      .mockResolvedValueOnce(
+        groqResponse({
+          tipType: 'HOME_WIN',
+          tip: 'Risky home win',
+          confidence: 65,
+          analysis: 'Unstable home form.',
+          predictedScore: '1 - 1',
+          recommendedPick: 'Avoid',
+        })
+      );
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const admin = await adminToken();
+    const res = await request(app)
+      .post('/api/predictions/import/auto-publish')
+      .set('Authorization', `Bearer ${admin}`)
+      .send({
+        items: [
+          {
+            league: `Risky League ${stamp}`,
+            homeTeam: `Safe Home ${stamp}`,
+            awayTeam: `Safe Away ${stamp}`,
+            kickoff: '2026-12-11T20:00:00Z',
+            bodyOddsRaw: '0-50',
+            bodySelection: 'HOME',
+          },
+          {
+            league: `Risky League ${stamp}`,
+            homeTeam: `Risky Home ${stamp}`,
+            awayTeam: `Risky Away ${stamp}`,
+            kickoff: '2026-12-11T21:00:00Z',
+            bodyOddsRaw: '0-50',
+            bodySelection: 'HOME',
+          },
+        ],
+      });
+
+    expect(res.status).toBe(201);
+    expect(res.body.count).toBe(1);
+    expect(res.body.skippedCount).toBe(1);
+    expect(res.body.predictions[0]).toMatchObject({
+      isSkipped: false,
+      isBanker: true,
+      confidence: 92,
+    });
+    expect(res.body.skippedPredictions[0]).toMatchObject({
+      isSkipped: true,
+      confidence: 65,
+    });
+
+    const publicRes = await request(app).get('/api/predictions');
+    const visible = publicRes.body.predictions.filter(
+      (prediction: any) => prediction.match.league === `Risky League ${stamp}`
+    );
+    expect(visible).toHaveLength(1);
+    expect(visible[0].match.homeTeam).toBe(`Safe Home ${stamp}`);
+
+    const skippedRes = await request(app)
+      .get('/api/predictions/skipped')
+      .set('Authorization', `Bearer ${admin}`);
+    expect(skippedRes.status).toBe(200);
+    const skipped = skippedRes.body.predictions.filter(
+      (prediction: any) => prediction.match.league === `Risky League ${stamp}`
+    );
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0].match.homeTeam).toBe(`Risky Home ${stamp}`);
+  });
+
+  it('settles predictions from an uploaded past-results screenshot', async () => {
+    const stamp = Date.now();
+    const homeTeam = `Settle Home ${stamp}`;
+    const awayTeam = `Settle Away ${stamp}`;
+    const admin = await adminToken();
+
+    const prediction = await createPrediction(admin, {
+      league: `Settle League ${stamp}`,
+      homeTeam,
+      awayTeam,
+      kickoff: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+      tipType: 'HOME_WIN',
+      tip: 'Home win',
+      confidence: 80,
+    });
+
+    global.fetch = jest.fn().mockResolvedValue(
+      groqResponse({
+        results: [
+          {
+            league: `Settle League ${stamp}`,
+            homeTeam,
+            awayTeam,
+            homeScore: 3,
+            awayScore: 1,
+            finalScore: '3 - 1',
+          },
+        ],
+      })
+    ) as unknown as typeof fetch;
+
+    const res = await request(app)
+      .post('/api/predictions/import/results')
+      .set('Authorization', `Bearer ${admin}`)
+      .attach('images', Buffer.from('fake-result-bytes'), {
+        filename: 'results.png',
+        contentType: 'image/png',
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.body.extracted).toBe(1);
+    expect(res.body.matched).toBe(1);
+    expect(res.body.settled).toBe(1);
+    expect(res.body.matches[0].finalScore).toBe('3 - 1');
+
+    const historyRes = await request(app).get('/api/predictions/history');
+    const settled = historyRes.body.predictions.find(
+      (item: any) => item.id === prediction.id
+    );
+    expect(settled).toBeDefined();
+    expect(settled.resultStatus).toBe('WIN');
+    expect(settled.profitUnits).toBeGreaterThan(0);
   });
 
   it('rejects fixtures without odds or with invalid odds', async () => {

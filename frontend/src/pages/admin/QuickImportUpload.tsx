@@ -9,6 +9,8 @@ import { useI18n } from '../../contexts/I18nContext';
 interface AutoPublishResponse {
   count: number;
   predictions: Prediction[];
+  skippedPredictions?: Prediction[];
+  skippedCount?: number;
 }
 
 const ACCEPTED_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp'];
@@ -18,12 +20,16 @@ function isAcceptedFile(file: File): boolean {
   return ACCEPTED_EXTENSIONS.some((extension) => name.endsWith(extension));
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export function QuickImportUpload() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [mode, setMode] = useState<'image' | 'text'>('image');
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
   const [text, setText] = useState('');
   const [autoPublish, setAutoPublish] = useState(true);
   const [dragging, setDragging] = useState(false);
@@ -31,43 +37,68 @@ export function QuickImportUpload() {
   const [drafts, setDrafts] = useState<ImportedDraftMatch[]>([]);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [progress, setProgress] = useState<string | null>(null);
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['predictions'] });
     void queryClient.invalidateQueries({ queryKey: ['teasers'] });
     void queryClient.invalidateQueries({ queryKey: ['adminPredictions'] });
     void queryClient.invalidateQueries({ queryKey: ['adminMatches'] });
+    void queryClient.invalidateQueries({ queryKey: ['adminSkipped'] });
     void queryClient.invalidateQueries({ queryKey: ['stats'] });
     void queryClient.invalidateQueries({ queryKey: ['history'] });
   };
 
   const resetInputs = () => {
-    setFile(null);
+    setFiles([]);
     setText('');
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   const uploadMutation = useMutation({
     mutationFn: async () => {
-      if (mode === 'image' && !file) throw new Error(t('admin.upload.needFile'));
+      if (mode === 'image' && !files.length) throw new Error(t('admin.upload.needFile'));
       if (mode === 'text' && !text.trim()) throw new Error(t('admin.upload.needText'));
 
-      const form = new FormData();
-      if (mode === 'image' && file) form.append('image', file);
-      if (mode === 'text' && text.trim()) form.append('text', text);
+      const allMatches: ImportedDraftMatch[] = [];
 
-      const extracted = await api.postForm<ImportExtractionResult>(
-        '/api/predictions/import/extract',
-        form
-      );
-      if (!extracted.matches.length) throw new Error(t('import.bulk.empty'));
-      if (!autoPublish) return { extracted, published: [] as Prediction[] };
+      if (mode === 'image') {
+        for (let index = 0; index < files.length; index += 1) {
+          const file = files[index];
+          setProgress(t('admin.upload.progress', { current: index + 1, total: files.length }));
+          const form = new FormData();
+          form.append('images', file);
+          if (index === 0 && text.trim()) form.append('text', text);
 
+          const extracted = await api.postForm<ImportExtractionResult>(
+            '/api/predictions/import/extract',
+            form
+          );
+          allMatches.push(...extracted.matches);
+
+          if (index < files.length - 1) await sleep(3000);
+        }
+      } else {
+        const form = new FormData();
+        form.append('text', text);
+        const extracted = await api.postForm<ImportExtractionResult>(
+          '/api/predictions/import/extract',
+          form
+        );
+        allMatches.push(...extracted.matches);
+      }
+
+      if (!allMatches.length) throw new Error(t('import.bulk.empty'));
+      if (!autoPublish) {
+        return { matches: allMatches, published: [] as Prediction[], skippedCount: 0 };
+      }
+
+      setProgress(t('admin.upload.publishingProgress'));
       const result = await api.post<AutoPublishResponse>(
         '/api/predictions/import/auto-publish',
         {
           allowMissingOdds: true,
-          items: extracted.matches.map((match) => ({
+          items: allMatches.map((match) => ({
             league: match.league,
             homeTeam: match.homeTeam,
             awayTeam: match.awayTeam,
@@ -79,48 +110,64 @@ export function QuickImportUpload() {
           })),
         }
       );
-      return { extracted, published: result.predictions };
+      return {
+        matches: allMatches,
+        published: result.predictions,
+        skippedCount: result.skippedCount ?? result.skippedPredictions?.length ?? 0,
+      };
     },
-    onSuccess: ({ extracted, published: created }) => {
+    onSuccess: ({ matches, published: created, skippedCount }) => {
       setError(null);
+      setProgress(null);
       if (autoPublish) {
         setPublished(created);
         setDrafts([]);
+        const summary = t('admin.upload.published', {
+          free: created.filter((prediction) => prediction.isFree).length,
+          vip: created.filter((prediction) => !prediction.isFree).length,
+        });
         setMessage(
-          t('admin.upload.published', {
-            free: created.filter((prediction) => prediction.isFree).length,
-            vip: created.filter((prediction) => !prediction.isFree).length,
-          })
+          skippedCount > 0
+            ? `${summary} ${t('admin.upload.skippedNote', { count: skippedCount })}`
+            : summary
         );
         resetInputs();
         invalidate();
       } else {
-        setDrafts(extracted.matches);
+        setDrafts(matches);
         setPublished([]);
-        setMessage(t('admin.upload.drafted', { count: extracted.matches.length }));
+        setMessage(t('admin.upload.drafted', { count: matches.length }));
       }
     },
     onError: (err) => {
       setError((err as Error).message);
       setMessage(null);
+      setProgress(null);
     },
   });
 
-  const pickFile = (next: File | null) => {
+  const addFiles = (incoming: FileList | File[] | null) => {
     setMessage(null);
     setError(null);
-    if (!next) {
-      setFile(null);
-      return;
-    }
-    if (!isAcceptedFile(next)) {
+    const list = Array.from(incoming ?? []);
+    if (!list.length) return;
+    if (list.some((file) => !isAcceptedFile(file))) {
       setError(t('admin.upload.invalidFile'));
-      setFile(null);
-      if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
     setMode('image');
-    setFile(next);
+    setFiles((current) => {
+      const seen = new Set(current.map((file) => `${file.name}:${file.size}`));
+      const next = [...current];
+      for (const file of list) {
+        const key = `${file.name}:${file.size}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          next.push(file);
+        }
+      }
+      return next.slice(0, 10);
+    });
   };
 
   const pending = uploadMutation.isPending;
@@ -177,7 +224,7 @@ export function QuickImportUpload() {
             onDrop={(event) => {
               event.preventDefault();
               setDragging(false);
-              pickFile(event.dataTransfer.files?.[0] ?? null);
+              addFiles(event.dataTransfer.files);
             }}
             className={`flex min-h-[190px] cursor-pointer flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed px-6 py-8 text-center transition ${
               dragging
@@ -188,18 +235,19 @@ export function QuickImportUpload() {
             <input
               ref={fileInputRef}
               type="file"
+              multiple
               accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
               className="hidden"
-              onChange={(event) => pickFile(event.target.files?.[0] ?? null)}
+              onChange={(event) => addFiles(event.target.files)}
             />
             <SparklesIcon className="h-8 w-8 text-brand-600 dark:text-brand-400" />
             <div>
               <p className="text-base font-bold">{t('admin.upload.dropTitle')}</p>
               <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                {file ? file.name : t('admin.upload.dropHint')}
+                {files.length ? t('admin.upload.selectedCount', { count: files.length }) : t('admin.upload.dropHint')}
               </p>
             </div>
-            {file && (
+            {files.length > 0 && (
               <p className="rounded-full bg-brand-100 px-3 py-1 text-xs font-semibold text-brand-700 dark:bg-brand-900/40 dark:text-brand-300">
                 {t('admin.upload.fileSelected')}
               </p>
@@ -222,6 +270,26 @@ export function QuickImportUpload() {
               }}
             />
           </div>
+        )}
+
+        {files.length > 0 && mode === 'image' && (
+          <ul className="space-y-1 text-sm">
+            {files.map((file) => (
+              <li
+                key={`${file.name}:${file.size}`}
+                className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-1.5 dark:bg-slate-900"
+              >
+                <span className="truncate">{file.name}</span>
+                <button
+                  type="button"
+                  className="text-xs font-semibold text-rose-600 hover:underline dark:text-rose-400"
+                  onClick={() => setFiles((current) => current.filter((item) => item !== file))}
+                >
+                  {t('admin.results.clear')}
+                </button>
+              </li>
+            ))}
+          </ul>
         )}
 
         <div className="flex flex-col gap-3 rounded-xl border border-slate-200 p-4 dark:border-slate-800 sm:flex-row sm:items-center sm:justify-between">
@@ -252,7 +320,7 @@ export function QuickImportUpload() {
         {pending && (
           <div className="flex items-center gap-3 rounded-xl bg-brand-50 p-3 text-sm font-medium text-brand-700 dark:bg-brand-900/30 dark:text-brand-300">
             <Spinner className="h-5 w-5" />
-            {t('admin.upload.loading')}
+            {progress ?? t('admin.upload.loading')}
           </div>
         )}
 

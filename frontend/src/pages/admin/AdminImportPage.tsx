@@ -47,16 +47,21 @@ function SourceNote({ meta }: { meta: SourceMeta | null }) {
 
 type BulkRow = ImportedDraftMatch & { id: string; selected: boolean };
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function BulkImportPanel() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [imageFiles, setImageFiles] = useState<File[]>([]);
   const [text, setText] = useState('');
   const [rows, setRows] = useState<BulkRow[]>([]);
   const [meta, setMeta] = useState<SourceMeta | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [progress, setProgress] = useState<string | null>(null);
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['predictions'] });
@@ -69,11 +74,31 @@ function BulkImportPanel() {
 
   const extractMutation = useMutation({
     mutationFn: async () => {
-      if (!imageFile && !text.trim()) throw new Error(t('import.bulk.needInput'));
-      const form = new FormData();
-      if (imageFile) form.append('image', imageFile);
-      if (text.trim()) form.append('text', text);
-      return api.postForm<ImportExtractionResult>('/api/predictions/import/extract', form);
+      if (!imageFiles.length && !text.trim()) throw new Error(t('import.bulk.needInput'));
+      const allMatches: ImportedDraftMatch[] = [];
+      let provider = 'groq';
+      let notes: string | undefined;
+      if (imageFiles.length) {
+        for (let index = 0; index < imageFiles.length; index += 1) {
+          setProgress(t('admin.upload.progress', { current: index + 1, total: imageFiles.length }));
+          const form = new FormData();
+          form.append('images', imageFiles[index]);
+          if (index === 0 && text.trim()) form.append('text', text);
+          const data = await api.postForm<ImportExtractionResult>('/api/predictions/import/extract', form);
+          allMatches.push(...data.matches);
+          provider = data.provider;
+          notes = data.notes ?? notes;
+          if (index < imageFiles.length - 1) await sleep(3000);
+        }
+      } else {
+        const form = new FormData();
+        form.append('text', text);
+        const data = await api.postForm<ImportExtractionResult>('/api/predictions/import/extract', form);
+        allMatches.push(...data.matches);
+        provider = data.provider;
+        notes = data.notes;
+      }
+      return { matches: allMatches, provider, usedFallback: false, notes } as ImportExtractionResult;
     },
     onSuccess: (data) => {
       setRows(
@@ -87,29 +112,45 @@ function BulkImportPanel() {
       setMeta({ provider: data.provider, usedFallback: data.usedFallback, notes: data.notes });
       setMessage(null);
       setError(null);
+      setProgress(null);
     },
-    onError: (err) => setError((err as Error).message),
+    onError: (err) => {
+      setError((err as Error).message);
+      setProgress(null);
+    },
   });
 
   const autoPublishMutation = useMutation({
     mutationFn: async () => {
-      if (!imageFile && !text.trim()) throw new Error(t('import.bulk.needInput'));
-      const form = new FormData();
-      if (imageFile) form.append('image', imageFile);
-      if (text.trim()) form.append('text', text);
-      const extracted = await api.postForm<ImportExtractionResult>(
-        '/api/predictions/import/extract',
-        form
-      );
-      if (!extracted.matches.length) throw new Error(t('import.bulk.empty'));
-      return api.post<{ count: number }>('/api/predictions/import/auto-publish', {
+      if (!imageFiles.length && !text.trim()) throw new Error(t('import.bulk.needInput'));
+      const allMatches: ImportedDraftMatch[] = [];
+      if (imageFiles.length) {
+        for (let index = 0; index < imageFiles.length; index += 1) {
+          setProgress(t('admin.upload.progress', { current: index + 1, total: imageFiles.length }));
+          const form = new FormData();
+          form.append('images', imageFiles[index]);
+          if (index === 0 && text.trim()) form.append('text', text);
+          const extracted = await api.postForm<ImportExtractionResult>('/api/predictions/import/extract', form);
+          allMatches.push(...extracted.matches);
+          if (index < imageFiles.length - 1) await sleep(3000);
+        }
+      } else {
+        const form = new FormData();
+        form.append('text', text);
+        const extracted = await api.postForm<ImportExtractionResult>('/api/predictions/import/extract', form);
+        allMatches.push(...extracted.matches);
+      }
+      if (!allMatches.length) throw new Error(t('import.bulk.empty'));
+      setProgress(t('admin.upload.publishingProgress'));
+      return api.post<{ count: number; skippedCount?: number }>('/api/predictions/import/auto-publish', {
         allowMissingOdds: true,
-        items: extracted.matches.map((match) => ({
+        items: allMatches.map((match) => ({
           league: match.league,
           homeTeam: match.homeTeam,
           awayTeam: match.awayTeam,
           kickoff: match.kickoff,
           bodyOddsRaw: match.bodyOddsRaw ?? '',
+          favoriteSide: match.favoriteSide ?? '',
           bodySelection: match.bodySelection ?? '',
           goalTotalRaw: match.goalTotalRaw ?? '',
           goalTotalSide: match.goalTotalSide ?? '',
@@ -117,16 +158,18 @@ function BulkImportPanel() {
       });
     },
     onSuccess: (data) => {
-      setMessage(t('import.bulk.autoPublished', { count: data.count }));
+      const extra = data.skippedCount ? ` ${t('admin.upload.skippedNote', { count: data.skippedCount })}` : '';
+      setMessage(`${t('import.bulk.autoPublished', { count: data.count })}${extra}`);
       setError(null);
+      setProgress(null);
       setRows([]);
       setMeta(null);
       setText('');
-      setImageFile(null);
+      setImageFiles([]);
       if (fileInputRef.current) fileInputRef.current.value = '';
       invalidate();
     },
-    onError: (err) => setError((err as Error).message),
+    onError: (err) => { setError((err as Error).message); setProgress(null); },
   });
 
   const publishMutation = useMutation({
@@ -167,7 +210,7 @@ function BulkImportPanel() {
       setRows([]);
       setMeta(null);
       setText('');
-      setImageFile(null);
+      setImageFiles([]);
       if (fileInputRef.current) fileInputRef.current.value = '';
       invalidate();
     },
@@ -185,7 +228,7 @@ function BulkImportPanel() {
     setRows([]);
     setMeta(null);
     setText('');
-    setImageFile(null);
+    setImageFiles([]);
     setMessage(null);
     setError(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
@@ -199,7 +242,7 @@ function BulkImportPanel() {
             <h3 className="text-lg font-bold">{t('import.bulk.title')}</h3>
             <p className="text-sm text-slate-500 dark:text-slate-400">{t('import.bulk.hint')}</p>
           </div>
-          {(rows.length > 0 || text || imageFile) && (
+          {(rows.length > 0 || text || imageFiles.length > 0) && (
             <button type="button" className="btn btn-ghost" onClick={clearAll}>
               {t('import.bulk.clear')}
             </button>
@@ -212,10 +255,16 @@ function BulkImportPanel() {
             <input
               ref={fileInputRef}
               type="file"
+              multiple
               accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
               className="input py-2 text-sm"
-              onChange={(event) => setImageFile(event.target.files?.[0] ?? null)}
+              onChange={(event) => setImageFiles(Array.from(event.target.files ?? []).slice(0, 10))}
             />
+            {imageFiles.length > 0 && (
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                {t('admin.upload.selectedCount', { count: imageFiles.length })}
+              </p>
+            )}
           </div>
           <div>
             <label className="label">{t('import.bulk.text')}</label>
@@ -229,6 +278,12 @@ function BulkImportPanel() {
           </div>
         </div>
 
+        {progress && (
+          <div className="flex items-center gap-2 rounded-xl bg-brand-50 p-3 text-sm font-medium text-brand-700 dark:bg-brand-900/30 dark:text-brand-300">
+            <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
+            {progress}
+          </div>
+        )}
         <div className="flex flex-wrap gap-2">
           <button
             type="button"

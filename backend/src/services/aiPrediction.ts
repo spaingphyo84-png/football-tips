@@ -8,6 +8,8 @@ export interface AiDraftInput {
   awayTeam: string;
   kickoff?: string;
   bodyOddsRaw?: string;
+  /** Which side owns the 555Mix body odds (the favorite/handicap giver). */
+  favoriteSide?: 'HOME' | 'AWAY' | '';
   bodySelection?: string;
   goalTotalRaw?: string;
   goalTotalSide?: string;
@@ -59,27 +61,51 @@ Whitespace around the sign is ignored, and "=" is an optional stand-in for goal 
 The modifier percentage is a stake adjustment at the exact line, NOT a standard Asian
 quarter-ball line shift. Reason about the handicap direction and goal line before choosing a tip.
 
+FAVORITE SIDE (555Mix): "favoriteSide" tells you which team owns the handicap/odds box (the team GIVING the line). HOME and AWAY only describe venue — the AWAY team can be the favorite. Never assume the home team is the favorite. Read favoriteSide before choosing a body pick.
+
+BALANCED 4-WAY SELECTION (strict anti-bias):
+- NEVER default to the Home team or to the favorite.
+- Evaluate 4 distinct angles for every match before deciding:
+  1) Favorite Body (back the handicap giver) — only when line/value/form clearly support it.
+  2) Underdog Body (back the team receiving the handicap) — STRONGLY consider when the favorite gives a heavy minus line like "1 -80", "2 -50", "1+80" trap, or when the underdog defense/form is solid.
+  3) Goal Over — when pace, styles, or goal line value point to goals.
+  4) Goal Under — when the line is inflated, teams are cagey, or matchup is tight.
+- If the body handicap is too unpredictable or a trap, prefer Goal Over or Goal Under instead of forcing a side.
+- Across a batch of matches the picks must naturally mix Home picks, Away picks, Underdog picks, and Over/Under picks. Do not produce all-home/all-favorite cards.
+
+TRAP ODDS PENALTY (strict): treat suspicious "trap" lines as high risk and score them BELOW 70
+confidence. This especially includes level/negative-modifier traps such as "= -75", "= -85",
+"= -90", "0 -75", and plus-modifier traps against a strong line such as "1 +80", "2 +80" or
+"1 +95" on evenly matched, volatile or poorly-informed matchups. Do NOT copy a high confidence
+just because a line looks generous — a generous line is usually a trap. Only award 72+ when the
+handicap direction, goal line, modifier and team form all clearly align. Never inflate confidence.
+
 Return ONLY a JSON object with keys:
   "tipType"   one of ${TIP_TYPES.join(', ')}
-  "tip"       a short English pick label (e.g. "Home -1.5" or "Over 2.5")
-  "recommendedPick" a short Burmese recommendation (e.g. "အိမ်ကွင်း -1.5 ရွေးပါ")
-  "predictedScore" the most likely final score as "H - A" (e.g. "2 - 1")
+  "tip"       a short English pick label naming the actual side/market (e.g. "Arsenal -1" or "Chelsea +1 (underdog)" or "Over 2.5" or "Under 3")
+  "recommendedPick" a short Burmese recommendation that clearly states the chosen side/market (e.g. "အဝေးကွင်း Arsenal -1 ရွေးပါ" / "အိမ်ရှင် underdog +1 ရွေးပါ" / "ဂိုးပေါ် Over 2.5 ရွေးပါ" / "ဂိုးအောက် Under 3 ရွေးပါ")
+  "predictedScore" the most likely final score as "H - A" (e.g. "2 - 1") from the home-vs-away perspective
   "confidence" integer 0-100
-  "analysis"  2-4 Burmese sentences explaining the reasoning and the Myanmar odds interpretation.
-Do not wrap the JSON in markdown fences.`;
+  "analysis"  2-4 Burmese sentences explaining the reasoning, which side is favorite (from favoriteSide), and the Myanmar odds interpretation. Mention underdog/value when you pick underdog.
+Return valid JSON only. If a field is uncertain, use a safe fallback value but never break JSON. No markdown fences.`;
 
 function buildUserPrompt(
   input: AiDraftInput,
   body: NormalizedMyanmarOdds | null,
   goal: NormalizedMyanmarOdds | null
 ): string {
+  const fav = input.favoriteSide === 'HOME' || input.favoriteSide === 'AWAY' ? input.favoriteSide : null;
+  const favTeam = fav === 'HOME' ? input.homeTeam : fav === 'AWAY' ? input.awayTeam : null;
+  const underdogTeam = fav === 'HOME' ? input.awayTeam : fav === 'AWAY' ? input.homeTeam : null;
   return [
     `League: ${input.league}`,
     `Match: ${input.homeTeam} (home) vs ${input.awayTeam} (away)`,
     input.kickoff ? `Kickoff: ${input.kickoff}` : null,
     input.bodyOddsRaw
       ? `Myanmar Body odds: "${input.bodyOddsRaw}" -> goalLine ${body?.goalLine}, modifierPct ${body?.modifierPct}${
-          input.bodySelection ? `, selection ${input.bodySelection}` : ''
+          fav ? `, favoriteSide ${fav} (${favTeam} gives the handicap)` : ', favoriteSide UNKNOWN (read carefully; do NOT assume home)'
+        }${underdogTeam ? `, underdogSide ${fav === 'HOME' ? 'AWAY' : 'HOME'} (${underdogTeam} receives the handicap)` : ''}${
+          input.bodySelection ? `, suggestedSelection ${input.bodySelection}` : ''
         }`
       : 'Myanmar Body odds: not provided',
     input.goalTotalRaw
@@ -89,7 +115,7 @@ function buildUserPrompt(
       : 'Myanmar Goal Total odds: not provided',
     input.homeStats ? `Home team stats: ${input.homeStats}` : null,
     input.awayStats ? `Away team stats: ${input.awayStats}` : null,
-    'Draft the best prediction.',
+    'Decide the single best value angle (favorite body / underdog body / over / under). Do NOT default to home or favorite; pick underdog or goals when value is better. Draft the prediction.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -212,7 +238,6 @@ async function groqDraft(
     temperature: 0.2,
     maxTokens: PREDICTION_MAX_TOKENS,
     reasoningEffort: 'low',
-    responseFormat: { type: 'json_object' },
     timeoutMs: 60000,
   });
   return normalizeDraft(raw, 'groq', body, goal);

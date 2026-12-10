@@ -8,6 +8,8 @@ import { ErrorState, Spinner } from '../../components/Spinner';
 import { useI18n } from '../../contexts/I18nContext';
 import { formatMMK, formatPercent } from '../../utils/format';
 import { QuickImportUpload } from './QuickImportUpload';
+import { ResultUpload } from './ResultUpload';
+import { SkippedGamesPanel } from './SkippedGamesPanel';
 
 interface UsersResponse {
   users: User[];
@@ -217,6 +219,8 @@ export function AdminOverviewPage() {
     <div className="space-y-8">
       <QuickImportUpload />
 
+      <ResultUpload />
+
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         {cards.map((card) => (
           <div key={card.label} className="card p-4">
@@ -229,6 +233,8 @@ export function AdminOverviewPage() {
       </div>
 
       <DailyMaintenancePanel />
+
+      <SkippedGamesPanel />
 
       <section className="space-y-3">
         <div className="flex items-center justify-between">

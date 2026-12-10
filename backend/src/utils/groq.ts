@@ -9,8 +9,6 @@ interface GroqChatOptions {
   model?: string;
   /** Minimal reasoning effort accepted by current Groq models. */
   reasoningEffort?: 'low' | 'medium' | 'high';
-  /** Force Groq to emit a single valid JSON object (no fenced/markdown output). */
-  responseFormat?: { type: 'json_object' };
 }
 
 const MAX_RETRIES = 3;
@@ -59,13 +57,37 @@ function cleanJsonText(content: string): string {
     .trim();
 }
 
+function tryParseJson(text: string): any | null {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+function repairLooseJson(text: string): string {
+  return text
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'")
+    .replace(/,\s*([}\]])/g, '$1');
+}
+
 function parseJsonContent(content: string): any {
   const cleaned = cleanJsonText(content);
-  const candidates = [cleaned];
+  const candidates: string[] = [cleaned, repairLooseJson(cleaned)];
+
+  const fenced = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) {
+    const inner = fenced[1].trim();
+    candidates.push(inner, repairLooseJson(inner));
+  }
 
   const start = cleaned.indexOf('{');
   const end = cleaned.lastIndexOf('}');
-  if (start >= 0 && end > start) candidates.push(cleaned.slice(start, end + 1));
+  if (start >= 0 && end > start) {
+    const slice = cleaned.slice(start, end + 1);
+    candidates.push(slice, repairLooseJson(slice));
+  }
 
   let lastError: unknown;
   for (const candidate of candidates) {
@@ -97,7 +119,6 @@ export async function groqChatCompletion(options: GroqChatOptions): Promise<any>
     temperature: options.temperature ?? 0.2,
     ...(options.maxTokens ? { max_tokens: options.maxTokens } : {}),
     ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
-    ...(options.responseFormat ? { response_format: options.responseFormat } : {}),
     messages: options.messages,
   });
 

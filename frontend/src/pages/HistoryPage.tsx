@@ -110,7 +110,7 @@ export function HistoryPage() {
                   <th className="px-4 py-3 font-semibold">{t('admin.predictions.league')}</th>
                   <th className="px-4 py-3 font-semibold">Match</th>
                   <th className="px-4 py-3 font-semibold">{t('history.pick')}</th>
-                  <th className="px-4 py-3 font-semibold">{t('prediction.predictedScore')}</th>
+                  <th className="px-4 py-3 font-semibold">{t('history.predictedVsActual')}</th>
                   <th className="px-4 py-3 font-semibold">{t('prediction.result')}</th>
                   <th className="px-4 py-3 font-semibold">{t('prediction.profit')}</th>
                 </tr>
@@ -126,11 +126,6 @@ export function HistoryPage() {
                       <span className="font-medium">{row.match.homeTeam}</span>
                       <span className="text-slate-400"> vs </span>
                       <span className="font-medium">{row.match.awayTeam}</span>
-                      {row.match.homeScore != null && row.match.awayScore != null && (
-                        <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold dark:bg-slate-800">
-                          {row.match.homeScore}-{row.match.awayScore}
-                        </span>
-                      )}
                     </td>
                     <td className="px-4 py-3">
                       <div className="font-medium">
@@ -146,7 +141,14 @@ export function HistoryPage() {
                         </div>
                       )}
                     </td>
-                    <td className="px-4 py-3 font-semibold">{row.predictedScore ?? '—'}</td>
+                    <td className="px-4 py-3">
+                      <div className="font-semibold">{row.predictedScore ?? '—'}</div>
+                      {row.match.homeScore != null && row.match.awayScore != null && (
+                        <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                          {t('history.actual')}: {row.match.homeScore} - {row.match.awayScore}
+                        </div>
+                      )}
+                    </td>
                     <td className="px-4 py-3">
                       <ResultBadge status={row.resultStatus} />
                     </td>

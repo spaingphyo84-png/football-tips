@@ -20,8 +20,13 @@ declare global {
 
 function extractToken(req: Request): string | null {
   const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) return null;
-  return header.slice('Bearer '.length).trim();
+  if (header && header.startsWith('Bearer ')) return header.slice('Bearer '.length).trim();
+  // Fallback for safe GET navigations (e.g. receipt file links opened in a new tab).
+  if (req.method === 'GET') {
+    const q = req.query.token;
+    if (typeof q === 'string' && q.trim()) return q.trim();
+  }
+  return null;
 }
 
 async function loadUserFromToken(token: string): Promise<AuthUser | null> {

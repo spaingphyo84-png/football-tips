@@ -57,6 +57,8 @@ export interface Prediction {
   recommendedPick: string | null;
   isFree: boolean;
   isVip: boolean;
+  isBanker: boolean;
+  isSkipped: boolean;
   publishedAt: string;
   bodyOddsRaw: string | null;
   bodyGoalLine: number | null;
@@ -91,6 +93,8 @@ export interface PredictionTeaser {
   analysis: string | null;
   predictedScore: string | null;
   recommendedPick: string | null;
+  isBanker?: boolean;
+  isSkipped?: boolean;
   locked: boolean;
 }
 
@@ -105,6 +109,8 @@ export interface HistoryPrediction {
   recommendedPick?: string | null;
   isFree: boolean;
   isVip?: boolean;
+  isBanker?: boolean;
+  isSkipped?: boolean;
   publishedAt: string;
   bodyOddsRaw: string | null;
   bodySelection: 'HOME' | 'AWAY' | null;
@@ -171,6 +177,7 @@ export interface ImportedMatch {
   awayTeam: string;
   kickoff: string;
   bodyOddsRaw: string | null;
+  favoriteSide?: 'HOME' | 'AWAY' | null;
   bodySelection: 'HOME' | 'AWAY' | null;
   goalTotalRaw: string | null;
   goalTotalSide: 'OVER' | 'UNDER' | null;
@@ -206,6 +213,40 @@ export interface FixturesResult {
   provider: string;
   usedFallback: boolean;
   notes?: string;
+}
+
+export interface SettledResultMatch {
+  matchId: string;
+  fixture: string;
+  league: string;
+  kickoff: string;
+  finalScore: string;
+  orientation: 'HOME' | 'AWAY';
+  settled: number;
+}
+
+export interface UnmatchedResult {
+  homeTeam: string;
+  awayTeam: string;
+  finalScore: string;
+}
+
+export interface ResultImportResponse {
+  provider: string;
+  uploaded: number;
+  extracted: number;
+  matched: number;
+  settled: number;
+  skipped: number;
+  unmatched: number;
+  matches: SettledResultMatch[];
+  unmatchedResults: UnmatchedResult[];
+}
+
+export interface SkippedPredictionsResponse {
+  bettingDay: string;
+  count: number;
+  predictions: Prediction[];
 }
 
 export interface AuthResponse {

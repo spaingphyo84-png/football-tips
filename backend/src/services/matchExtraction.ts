@@ -7,6 +7,9 @@ export interface ExtractedMatch {
   awayTeam: string;
   kickoff: string;
   bodyOddsRaw: string | null;
+  /** Which side the 555Mix odds/handicap is attached to (the favorite/odds side). */
+  favoriteSide: 'HOME' | 'AWAY' | null;
+  /** Which side the tip should back for the body market; defaults from favoriteSide when present. */
   bodySelection: 'HOME' | 'AWAY' | null;
   goalTotalRaw: string | null;
   goalTotalSide: 'OVER' | 'UNDER' | null;
@@ -31,18 +34,24 @@ const MAX_MATCHES = 25;
 const MAX_EXTRACT_TOKENS = 900;
 
 const EXTRACT_SYSTEM_PROMPT = `Extract football fixtures from a 555Mix screenshot. Return ONLY a single JSON object (no markdown, no fences, no commentary):
-{"matches":[{"league":"...","homeTeam":"...","awayTeam":"...","kickoff":"ISO-8601","bodyOdds":"= -85 or 1 -80 or null","goalOdds":"2 +95 or null","analysis":"brief read"}]}
+{"matches":[{"league":"...","homeTeam":"...","awayTeam":"...","kickoff":"ISO-8601","bodyOdds":"= -85 or 1 -80 or null","favoriteSide":"HOME|AWAY|null","goalOdds":"2 +95 or null","analysis":"brief read"}]}
 Rules:
 - The root MUST be an object with a "matches" array.
 - Myanmar odds: "=" = level; "= -85" = line 0, -85%; "1 -80" = line 1, -80%; "2 +95" = line 2, +95%. Spaces are allowed.
 - Copy odds exactly as shown; null when not visible.
+- CRITICAL 555Mix layout: the team GIVING the body handicap is the favorite and is highlighted (orange/green) with the odds box shown next to THAT team. Read the screenshot carefully to decide which side owns the odds.
+  - If the odds/handicap box is on the LEFT / home-team side, set favoriteSide to "HOME".
+  - If the odds/handicap box is on the RIGHT / away-team side, set favoriteSide to "AWAY".
+  - The away team can absolutely be the favorite. NEVER assume home is favorite.
+  - If body odds are not visible or you cannot tell, set favoriteSide to null.
 - Do not invent teams or odds.
 - If the date is missing but a time is shown, assume the next plausible date (Asia/Yangon) and return ISO-8601.
 - analysis must be under 10 words per match (a very brief read only).
-- Keep output compact so the JSON is never truncated. No extra keys.`;
+- Keep output compact so the JSON is never truncated. No extra keys.
+- Return valid JSON only. If a field is uncertain use null, but never break JSON.`;
 
 const EXTRACT_USER_PROMPT =
-  'Extract every fixture with league, teams, kickoff, bodyOdds, goalOdds and a one-sentence analysis. JSON only.';
+  'Extract every fixture with league, teams, kickoff, bodyOdds, favoriteSide (which side holds the handicap/odds box in 555Mix), goalOdds and a one-sentence analysis. Do NOT assume home is favorite. JSON only.';
 
 function defaultKickoff(now: Date): string {
   return new Date(now.getTime() + 3 * 60 * 60 * 1000).toISOString();
@@ -90,8 +99,11 @@ function normalizeAiMatches(raw: any, provider: string, now: Date): MatchExtract
 
     const bodyOddsRaw = cleanOdds(item?.bodyOdds ?? item?.bodyOddsRaw);
     const goalTotalRaw = cleanOdds(item?.goalOdds ?? item?.goalTotalRaw);
+    const rawFavorite = String(item?.favoriteSide ?? item?.favorite ?? item?.oddsSide ?? '').toUpperCase();
     const rawSelection = String(item?.bodySelection ?? '').toUpperCase();
     const rawSide = String(item?.goalTotalSide ?? '').toUpperCase();
+    const favoriteSide: 'HOME' | 'AWAY' | null =
+      rawFavorite === 'HOME' || rawFavorite === 'AWAY' ? rawFavorite : null;
 
     matches.push({
       league:
@@ -100,7 +112,13 @@ function normalizeAiMatches(raw: any, provider: string, now: Date): MatchExtract
       awayTeam,
       kickoff: parseKickoff(item?.kickoff, now),
       bodyOddsRaw,
-      bodySelection: bodyOddsRaw ? (rawSelection === 'AWAY' ? 'AWAY' : 'HOME') : null,
+      favoriteSide,
+      // Do not guess a side when the odds owner is unknown; leave it for the picker.
+      bodySelection: bodyOddsRaw
+        ? rawSelection === 'HOME' || rawSelection === 'AWAY'
+          ? rawSelection
+          : favoriteSide
+        : null,
       goalTotalRaw,
       goalTotalSide: goalTotalRaw ? (rawSide === 'UNDER' ? 'UNDER' : 'OVER') : null,
       analysis: shortAnalysis(item?.analysis),
@@ -120,7 +138,6 @@ async function groqChat(messages: unknown[]): Promise<any> {
     temperature: 0,
     maxTokens: MAX_EXTRACT_TOKENS,
     reasoningEffort: 'low',
-    responseFormat: { type: 'json_object' },
     timeoutMs: 60000,
   });
 }

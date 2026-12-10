@@ -97,6 +97,10 @@ model Prediction {
   predictedScore   String?
   recommendedPick  String?
   isFree   Boolean   @default(false)
+  // Highest-confidence pick of the current 12:00 PM MMT cycle ("Banker of the Day").
+  isBanker Boolean   @default(false)
+  // Risky match auto-skipped during screenshot auto-publish (confidence < 72).
+  isSkipped Boolean  @default(false)
   publishedAt DateTime @default(now())
 
   // Myanmar Body (Asian Handicap) odds — raw + normalized
@@ -123,5 +127,7 @@ model Prediction {
 
   @@index([matchId])
   @@index([isFree])
+  @@index([isBanker])
+  @@index([isSkipped])
   @@index([resultStatus])
 }

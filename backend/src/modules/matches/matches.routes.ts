@@ -6,6 +6,7 @@ import { handleValidation } from '../../middleware/validate';
 import { settlePrediction } from '../../utils/myanmarOdds';
 import { fetchTodayFixtures } from '../../services/fixtures';
 import { archiveOldMatches, runResultCheck } from '../../services/maintenance';
+import { refreshBankerFlag } from '../../services/banker';
 
 export const matchesRouter = Router();
 
@@ -108,6 +109,7 @@ matchesRouter.patch(
           data: { resultStatus: 'VOID', profitUnits: 0 },
         }),
       ]);
+      await refreshBankerFlag();
       res.json({ match: updatedMatch });
       return;
     }
@@ -139,6 +141,7 @@ matchesRouter.patch(
       ...updates,
     ]);
 
+    await refreshBankerFlag();
     res.json({ match: updatedMatch, predictions: updatedPredictions });
   }
 );

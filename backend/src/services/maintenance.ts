@@ -2,6 +2,7 @@ import { env } from '../config/env';
 import { prisma } from '../lib/prisma';
 import { settlePrediction } from '../utils/myanmarOdds';
 import { teamNameSimilarity } from '../utils/teamMatch';
+import { refreshBankerFlag } from './banker';
 import {
   bettingCycleLabel,
   bettingCycleStart,
@@ -65,6 +66,10 @@ export async function archiveOldMatches(now: Date = new Date()): Promise<Archive
     where: { archivedAt: null, kickoff: { lt: cycleStart } },
     data: { archivedAt: now },
   });
+
+  if (result.count > 0) {
+    await refreshBankerFlag();
+  }
 
   return {
     archived: result.count,
@@ -295,6 +300,10 @@ export async function runResultCheck(now: Date = new Date()): Promise<ResultChec
       settled: candidate.predictions.length,
       orientation,
     });
+  }
+
+  if (settled > 0) {
+    await refreshBankerFlag();
   }
 
   return {

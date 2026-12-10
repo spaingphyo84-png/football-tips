@@ -1,9 +1,11 @@
 import { Router } from 'express';
 import { body, param } from 'express-validator';
+import fs from 'fs';
+import path from 'path';
 import { prisma } from '../../lib/prisma';
 import { authenticate, requireRole } from '../../middleware/auth';
 import { handleValidation } from '../../middleware/validate';
-import { uploadReceipt } from '../../middleware/upload';
+import { uploadReceipt, uploadRoot } from '../../middleware/upload';
 
 export const paymentsRouter = Router();
 
@@ -153,5 +155,44 @@ paymentsRouter.post(
     });
 
     res.json({ payment: updated });
+  }
+);
+
+// ---- Receipt file (owner or admin only) ----
+
+paymentsRouter.get(
+  '/:id/receipt',
+  authenticate,
+  param('id').isString().notEmpty(),
+  handleValidation,
+  async (req, res) => {
+    const payment = await prisma.payment.findUnique({
+      where: { id: req.params.id },
+      select: { id: true, userId: true, receiptPath: true },
+    });
+    if (!payment || !payment.receiptPath) {
+      res.status(404).json({ error: 'Receipt not found' });
+      return;
+    }
+    const isOwner = payment.userId === req.user!.id;
+    const isAdmin = req.user!.role === 'ADMIN';
+    if (!isOwner && !isAdmin) {
+      res.status(403).json({ error: 'Insufficient permissions' });
+      return;
+    }
+
+    const filename = path.basename(payment.receiptPath);
+    const absolute = path.resolve(process.cwd(), payment.receiptPath);
+    const root = path.resolve(uploadRoot);
+    if (!absolute.startsWith(root + path.sep) && absolute !== root) {
+      res.status(404).json({ error: 'Receipt not found' });
+      return;
+    }
+    if (!fs.existsSync(absolute)) {
+      res.status(404).json({ error: 'Receipt not found' });
+      return;
+    }
+    res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+    res.sendFile(absolute);
   }
 );

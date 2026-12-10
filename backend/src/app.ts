@@ -1,7 +1,6 @@
 import cors from 'cors';
 import express from 'express';
 import { errorHandler, notFound } from './middleware/error';
-import { uploadRoot } from './middleware/upload';
 import { authRouter } from './modules/auth/auth.routes';
 import { matchesRouter } from './modules/matches/matches.routes';
 import { paymentsRouter } from './modules/payments/payments.routes';
@@ -19,8 +18,6 @@ export function createApp() {
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok' });
   });
-
-  app.use('/uploads', express.static(uploadRoot));
 
   app.use('/api/auth', authRouter);
   app.use('/api/plans', plansRouter);

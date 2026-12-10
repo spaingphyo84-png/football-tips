@@ -91,6 +91,13 @@ const en: Record<string, string> = {
   'prediction.profit': 'Profit',
   'prediction.predictedScore': 'Predicted score',
   'prediction.recommendedPick': 'Recommended pick',
+  'prediction.banker': 'Banker of the Day',
+
+  'pick.HOME': 'Home',
+  'pick.AWAY': 'Away',
+  'pick.OVER': 'Over',
+  'pick.UNDER': 'Under',
+  'pick.DRAW': 'Draw',
 
   'result.PENDING': 'Pending',
   'result.WIN': 'Win',
@@ -117,6 +124,8 @@ const en: Record<string, string> = {
   'history.empty': 'No settled predictions yet.',
   'history.pick': 'Pick',
   'history.date': 'Date',
+  'history.actual': 'Actual',
+  'history.predictedVsActual': 'Predicted / Actual',
 
   'auth.login.title': 'Welcome back',
   'auth.login.subtitle': 'Log in to access your VIP tips and account.',
@@ -277,8 +286,9 @@ const en: Record<string, string> = {
   'admin.upload.imageTab': 'Screenshot Upload',
   'admin.upload.textTab': 'Paste 555Mix Odds Text',
   'admin.upload.dropTitle': 'Drag & drop 555Mix screenshot here',
-  'admin.upload.dropHint': 'or click to choose a .png, .jpg, .jpeg or .webp file',
-  'admin.upload.fileSelected': 'File selected',
+  'admin.upload.dropHint': 'or click to choose 5–10 .png, .jpg, .jpeg or .webp screenshots',
+  'admin.upload.selectedCount': '{count} screenshot(s) selected',
+  'admin.upload.fileSelected': 'Image(s) ready',
   'admin.upload.textLabel': 'Paste 555Mix odds text',
   'admin.upload.autoPublish': 'Auto-Publish Immediately (First 3 Free, Rest VIP)',
   'admin.upload.action': 'Auto-Predict & Publish',
@@ -286,6 +296,8 @@ const en: Record<string, string> = {
   'admin.upload.processing': 'Groq AI is working…',
   'admin.upload.loading':
     'Groq AI is reading the screenshot and drafting Burmese predictions…',
+  'admin.upload.progress': 'Processing image {current} of {total}…',
+  'admin.upload.publishingProgress': 'Publishing extracted matches…',
   'admin.upload.published': 'Published {free} Free and {vip} VIP predictions.',
   'admin.upload.drafted': 'Extracted {count} matches. Open the Import tab to edit and publish.',
   'admin.upload.publishedTitle': 'Newly published matches',
@@ -295,6 +307,37 @@ const en: Record<string, string> = {
   'admin.upload.needFile': 'Choose a 555Mix screenshot first.',
   'admin.upload.needText': 'Paste 555Mix odds text first.',
   'admin.upload.invalidFile': 'Only .png, .jpg, .jpeg and .webp images are supported.',
+  'admin.upload.skippedNote':
+    '{count} risky match(es) were skipped and moved to the Skipped / Risky Games section.',
+
+  'admin.results.title': 'Upload 555Mix Results Screenshot',
+  'admin.results.subtitle':
+    'Upload one or more "ပွဲစဉ်ဟောင်းများ" result screenshots — Groq Vision reads final scores and settles matching predictions.',
+  'admin.results.dropTitle': 'Drag & drop results screenshots here',
+  'admin.results.dropHint': 'or click to choose multiple .png, .jpg, .jpeg or .webp files',
+  'admin.results.selectedCount': '{count} screenshot(s) selected',
+  'admin.results.clear': 'Clear',
+  'admin.results.action': 'Auto-Settle Results',
+  'admin.results.processing': 'Groq Vision is reading results…',
+  'admin.results.progress': 'Processing image {current} of {total}…',
+  'admin.results.needFiles': 'Choose at least one results screenshot.',
+  'admin.results.invalidFile': 'Only .png, .jpg, .jpeg and .webp images are supported.',
+  'admin.results.done':
+    'Matched {matched} match(es), settled {settled} prediction(s), skipped {skipped}, unmatched {unmatched}.',
+  'admin.results.none': 'No finished results could be read from the screenshot(s).',
+  'admin.results.failed': 'Result settlement failed: {message}',
+  'admin.results.matchedTitle': 'Settled results',
+  'admin.results.unmatchedTitle': 'Unmatched results',
+  'admin.results.score': 'Final score',
+  'admin.results.matched': 'settled',
+
+  'admin.skipped.title': 'Skipped / Risky Games',
+  'admin.skipped.subtitle':
+    'Low-confidence matches (<72%) were automatically held back from the Free/VIP feeds.',
+  'admin.skipped.empty': 'No risky matches skipped in the current cycle.',
+  'admin.skipped.confidence': 'Confidence',
+  'admin.skipped.reason': 'Auto-skipped: confidence below 72%',
+
   'admin.import': 'Import matches',
   'admin.import.subtitle':
     'Bulk-add fixtures from a 555Mix screenshot, pasted odds, or live football fixtures.',
@@ -441,6 +484,13 @@ const my: Record<string, string> = {
   'prediction.profit': 'အမြတ်',
   'prediction.predictedScore': 'ခန့်မှန်းရမှတ်',
   'prediction.recommendedPick': 'အကြံပြုရွေးချယ်မှု',
+  'prediction.banker': 'တစ်နေ့တာ အသေချာဆုံးပွဲ',
+
+  'pick.HOME': 'အိမ်ရှင်',
+  'pick.AWAY': 'အဝေးကွင်း',
+  'pick.OVER': 'ဂိုးပေါ်',
+  'pick.UNDER': 'ဂိုးအောက်',
+  'pick.DRAW': 'သရေ',
 
   'result.PENDING': 'စောင့်ဆိုင်းနေ',
   'result.WIN': 'အောင်ပွဲ',
@@ -467,6 +517,8 @@ const my: Record<string, string> = {
   'history.empty': 'အပြီးသတ် အကြံပြုချက် မရှိသေးပါ။',
   'history.pick': 'ရွေးချယ်မှု',
   'history.date': 'ရက်စွဲ',
+  'history.actual': 'အမှန်တကယ်',
+  'history.predictedVsActual': 'ခန့်မှန်း / အမှန်တကယ်',
 
   'auth.login.title': 'ပြန်လည်ကြိုဆိုပါသည်',
   'auth.login.subtitle': 'VIP အကြံပြုချက်များနှင့် အကောင့်ကို ဝင်ရောက်ကြည့်ရှုရန်။',
@@ -627,8 +679,9 @@ const my: Record<string, string> = {
   'admin.upload.imageTab': 'ဖန်သားပြင်ဓာတ်ပုံ တင်ရန်',
   'admin.upload.textTab': '555Mix ပေါက်စာသား ကူးထည့်ရန်',
   'admin.upload.dropTitle': '555Mix ဖန်သားပြင်ဓာတ်ပုံကို ဤနေရာတွင် ဆွဲချပါ',
-  'admin.upload.dropHint': 'သို့မဟုတ် .png, .jpg, .jpeg, .webp ဖိုင် ရွေးရန် နှိပ်ပါ',
-  'admin.upload.fileSelected': 'ဖိုင် ရွေးပြီးပါပြီ',
+  'admin.upload.dropHint': 'သို့မဟုတ် .png, .jpg, .jpeg, .webp ဖန်သားပြင်ဓာတ်ပုံ 5–10 ခု ရွေးရန် နှိပ်ပါ',
+  'admin.upload.selectedCount': 'ဖန်သားပြင်ဓာတ်ပုံ {count} ခု ရွေးပြီးပါပြီ',
+  'admin.upload.fileSelected': 'ပုံများ အဆင်သင့်ဖြစ်ပါပြီ',
   'admin.upload.textLabel': '555Mix ပေါက်စာသား ကူးထည့်ပါ',
   'admin.upload.autoPublish': 'ချက်ချင်း အလိုအလျောက် ထုတ်ဝေရန် (ပထမ ၃ ခု အခမဲ့၊ ကျန်သည်များ VIP)',
   'admin.upload.action': 'အလိုအလျောက် ခန့်မှန်း ထုတ်ဝေရန်',
@@ -636,6 +689,8 @@ const my: Record<string, string> = {
   'admin.upload.processing': 'Groq AI အလုပ်လုပ်နေသည်…',
   'admin.upload.loading':
     'Groq AI က ဖန်သားပြင်ဓာတ်ပုံကို ဖတ်ပြီး မြန်မာလို အကြံပြုချက်များ ဖန်တီးနေသည်…',
+  'admin.upload.progress': 'ပုံ {current} / {total} ကို စီမံဆောင်ရွက်နေသည်…',
+  'admin.upload.publishingProgress': 'ထုတ်ယူထားသော ပွဲစဉ်များကို ထုတ်ဝေနေသည်…',
   'admin.upload.published': 'အခမဲ့ {free} ခုနှင့် VIP {vip} ခု ထုတ်ဝေပြီးပါပြီ။',
   'admin.upload.drafted': 'ပွဲစဉ် {count} ခု ထုတ်ယူပြီးပါပြီ။ ပြင်ဆင်ပြီး ထုတ်ဝေရန် Import တက်ဘ်ကို ဖွင့်ပါ။',
   'admin.upload.publishedTitle': 'အသစ် ထုတ်ဝေပြီး ပွဲစဉ်များ',
@@ -645,6 +700,38 @@ const my: Record<string, string> = {
   'admin.upload.needFile': 'ဦးစွာ 555Mix ဖန်သားပြင်ဓာတ်ပုံ ရွေးပါ။',
   'admin.upload.needText': 'ဦးစွာ 555Mix ပေါက်စာသား ကူးထည့်ပါ။',
   'admin.upload.invalidFile': '.png, .jpg, .jpeg နှင့် .webp ပုံများသာ ပံ့ပိုးပါသည်။',
+  'admin.upload.skippedNote':
+    'အန္တရာယ်မြင့်ပွဲ {count} ပွဲကို ကျော်လွှားပြီး ကျော်လွှားထားသော / အန္တရာယ်မြင့်ပွဲများ ကဏ္ဍသို့ ရွှေ့ထားပါသည်။',
+
+  'admin.results.title': '555Mix ပွဲစဉ်ဟောင်း ရလဒ် ဖန်သားပြင်ဓာတ်ပုံ တင်ရန်',
+  'admin.results.subtitle':
+    'ပွဲစဉ်ဟောင်းများ ရလဒ် ဖန်သားပြင်ဓာတ်ပုံ တစ်ခု သို့မဟုတ် တစ်ခုထက်ပို တင်ပါ — Groq Vision က ဂိုးရလဒ်များကို ဖတ်ပြီး ကိုက်ညီသော အကြံပြုချက်များကို အပြီးသတ်ပေးပါမည်။',
+  'admin.results.dropTitle': 'ရလဒ် ဖန်သားပြင်ဓာတ်ပုံများကို ဤနေရာတွင် ဆွဲချပါ',
+  'admin.results.dropHint':
+    'သို့မဟုတ် .png, .jpg, .jpeg, .webp ဖိုင် အများအပြား ရွေးရန် နှိပ်ပါ',
+  'admin.results.selectedCount': 'ဖန်သားပြင်ဓာတ်ပုံ {count} ခု ရွေးပြီးပါပြီ',
+  'admin.results.clear': 'ရှင်းလင်းရန်',
+  'admin.results.action': 'ရလဒ်များ အလိုအလျောက် အပြီးသတ်ရန်',
+  'admin.results.processing': 'Groq Vision က ရလဒ်များကို ဖတ်နေသည်…',
+  'admin.results.progress': 'ပုံ {current} / {total} ကို စီမံဆောင်ရွက်နေသည်…',
+  'admin.results.needFiles': 'အနည်းဆုံး ရလဒ် ဖန်သားပြင်ဓာတ်ပုံတစ်ခု ရွေးပါ။',
+  'admin.results.invalidFile': '.png, .jpg, .jpeg နှင့် .webp ပုံများသာ ပံ့ပိုးပါသည်။',
+  'admin.results.done':
+    'ပွဲ {matched} ပွဲ ကိုက်ညီပြီး၊ အကြံပြုချက် {settled} ခု အပြီးသတ်ကာ၊ ကျော်လွှား {skipped} ခု၊ မကိုက်ညီ {unmatched} ခု။',
+  'admin.results.none': 'ဖန်သားပြင်ဓာတ်ပုံများမှ ပြီးဆုံးရလဒ် မဖတ်နိုင်ပါ။',
+  'admin.results.failed': 'ရလဒ် အပြီးသတ်မှု မအောင်မြင်ပါ- {message}',
+  'admin.results.matchedTitle': 'အပြီးသတ်ပြီး ရလဒ်များ',
+  'admin.results.unmatchedTitle': 'မကိုက်ညီသော ရလဒ်များ',
+  'admin.results.score': 'နောက်ဆုံးဂိုး',
+  'admin.results.matched': 'အပြီးသတ်ပြီး',
+
+  'admin.skipped.title': 'ကျော်လွှားထားသော / အန္တရာယ်မြင့်ပွဲများ',
+  'admin.skipped.subtitle':
+    'ယုံကြည်မှုနည်းသော ပွဲများ (<72%) ကို အခမဲ့/VIP စာမျက်နှာများမှ အလိုအလျောက် ခေတ္တရပ်ထားပါသည်။',
+  'admin.skipped.empty': 'လက်ရှိ လောင်းကစားရက်တွင် ကျော်လွှားထားသော အန္တရာယ်မြင့်ပွဲ မရှိပါ။',
+  'admin.skipped.confidence': 'ယုံကြည်မှု',
+  'admin.skipped.reason': 'အလိုအလျောက် ကျော်လွှား- ယုံကြည်မှု 72% အောက်',
+
   'admin.import': 'ပွဲစဉ်များ တင်သွင်းရန်',
   'admin.import.subtitle':
     '555Mix ဖန်သားပြင်ဓာတ်ပုံ၊ ကူးထည့်ထားသော ပေါက်များ သို့မဟုတ် တိုက်ရိုက်ပွဲစဉ်စာရင်းမှ ပွဲစဉ်များကို အစုလိုက် ထည့်ပါ။',

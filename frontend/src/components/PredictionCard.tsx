@@ -5,6 +5,19 @@ import { formatDate, formatUnits } from '../utils/format';
 import { ResultBadge } from './Badge';
 import { LockIcon } from './icons';
 
+function pickSide(prediction: Prediction | PredictionTeaser): 'HOME' | 'AWAY' | 'OVER' | 'UNDER' | 'DRAW' | null {
+  if (prediction.tipType === 'OVER' || prediction.goalTotalSide === 'OVER') return 'OVER';
+  if (prediction.tipType === 'UNDER' || prediction.goalTotalSide === 'UNDER') return 'UNDER';
+  if (prediction.tipType === 'DRAW') return 'DRAW';
+  if (prediction.tipType === 'AWAY_WIN') return 'AWAY';
+  if (prediction.tipType === 'HOME_WIN') return 'HOME';
+  if (prediction.tipType === 'ASIAN_HANDICAP' || prediction.tipType === 'BTTS_YES' || prediction.tipType === 'BTTS_NO') {
+    if (prediction.bodySelection === 'AWAY') return 'AWAY';
+    if (prediction.bodySelection === 'HOME') return 'HOME';
+  }
+  return null;
+}
+
 export function PredictionCard({
   prediction,
 }: {
@@ -15,9 +28,21 @@ export function PredictionCard({
   const locked = prediction.locked;
   const hasResult = 'resultStatus' in prediction;
   const isFree = 'isFree' in prediction ? prediction.isFree : false;
+  const isBanker = 'isBanker' in prediction && prediction.isBanker === true;
+  const side = pickSide(prediction);
 
   return (
-    <article className="card flex flex-col gap-4 p-5 transition hover:-translate-y-0.5 hover:shadow-lg">
+    <article
+      className={`card flex flex-col gap-4 p-5 transition hover:-translate-y-0.5 hover:shadow-lg ${
+        isBanker ? 'banker-card' : ''
+      }`}
+    >
+      {isBanker && (
+        <div className="banker-badge">
+          <span aria-hidden>🔥</span>
+          {t('prediction.banker')}
+        </div>
+      )}
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -43,19 +68,36 @@ export function PredictionCard({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
+        {side && (
+          <span
+            className={`badge font-bold ${
+              side === 'HOME'
+                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
+                : side === 'AWAY'
+                  ? 'bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-300'
+                  : side === 'OVER'
+                    ? 'bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300'
+                    : side === 'UNDER'
+                      ? 'bg-violet-100 text-violet-700 dark:bg-violet-900/40 dark:text-violet-300'
+                      : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
+            }`}
+          >
+            {t(`pick.${side}`)}
+          </span>
+        )}
         <span className="badge bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
           {t(`tipType.${prediction.tipType}`)}
         </span>
         {prediction.bodyOddsRaw && (
           <span className="badge bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300">
             {t('prediction.bodyOdds')}: {prediction.bodyOddsRaw}
-            {prediction.bodySelection ? ` (${prediction.bodySelection})` : ''}
+            {prediction.bodySelection ? ` (${t(`pick.${prediction.bodySelection}`)})` : ''}
           </span>
         )}
         {prediction.goalTotalRaw && (
           <span className="badge bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300">
             {t('prediction.goalTotal')}: {prediction.goalTotalRaw}
-            {prediction.goalTotalSide ? ` (${prediction.goalTotalSide})` : ''}
+            {prediction.goalTotalSide ? ` (${t(`pick.${prediction.goalTotalSide}`)})` : ''}
           </span>
         )}
         {hasResult && <ResultBadge status={prediction.resultStatus} />}

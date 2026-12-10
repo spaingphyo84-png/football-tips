@@ -89,9 +89,10 @@ export const api = {
     request<T>(path, { method: 'POST', body: form }),
 };
 
-/** Turn a stored receipt path into a browser-accessible URL. */
-export function receiptUrl(path: string | null | undefined): string | null {
-  if (!path) return null;
-  const filename = path.split(/[\\/]/).pop();
-  return filename ? `${API_URL}/uploads/${filename}` : null;
+/** Auth-protected receipt URL (owner/admin). Token passed as query for tab navigation. */
+export function receiptUrl(paymentId: string, hasReceipt: string | null | undefined): string | null {
+  if (!hasReceipt) return null;
+  const token = getToken();
+  const base = `${API_URL}/api/payments/${encodeURIComponent(paymentId)}/receipt`;
+  return token ? `${base}?token=${encodeURIComponent(token)}` : base;
 }

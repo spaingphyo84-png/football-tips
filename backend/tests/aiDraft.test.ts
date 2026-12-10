@@ -62,7 +62,7 @@ describe('AI prediction draft generator', () => {
     expect(init.headers.Authorization).toBe('Bearer test-groq-key');
     const body = JSON.parse(String(init.body));
     expect(body.model).toBe('openai/gpt-oss-120b');
-    expect(body.response_format).toEqual({ type: 'json_object' });
+    expect(body.response_format).toBeUndefined();
   });
 
   it('rejects invalid Myanmar odds with 400', async () => {

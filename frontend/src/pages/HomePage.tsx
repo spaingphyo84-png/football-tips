@@ -33,8 +33,14 @@ export function HomePage() {
   });
 
   const allPredictions = predictionsQuery.data?.predictions ?? [];
-  const freePicks = allPredictions.filter((prediction) => prediction.isFree);
-  const vipPicks = allPredictions.filter((prediction) => !prediction.isFree);
+  const bankerFirst = (a: Prediction, b: Prediction) =>
+    Number(b.isBanker) - Number(a.isBanker);
+  const freePicks = allPredictions
+    .filter((prediction) => prediction.isFree)
+    .sort(bankerFirst);
+  const vipPicks = allPredictions
+    .filter((prediction) => !prediction.isFree)
+    .sort(bankerFirst);
 
   return (
     <div className="container-page space-y-14">

@@ -110,7 +110,7 @@ export function AccountPage() {
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {payments.map((payment) => {
-                  const url = receiptUrl(payment.receiptPath);
+                  const url = receiptUrl(payment.id, payment.receiptPath);
                   return (
                     <tr key={payment.id}>
                       <td className="whitespace-nowrap px-4 py-3 font-medium">

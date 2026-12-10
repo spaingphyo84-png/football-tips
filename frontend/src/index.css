@@ -49,4 +49,18 @@
   .badge {
     @apply inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold;
   }
+  .banker-card {
+    @apply relative border-amber-400 ring-2 ring-amber-300/70 dark:border-amber-400/80 dark:ring-amber-400/40;
+    box-shadow:
+      0 0 0 1px rgba(251, 191, 36, 0.55),
+      0 0 30px rgba(251, 191, 36, 0.45);
+  }
+  .banker-card:hover {
+    box-shadow:
+      0 0 0 1px rgba(251, 191, 36, 0.7),
+      0 0 42px rgba(251, 191, 36, 0.6);
+  }
+  .banker-badge {
+    @apply inline-flex w-fit items-center gap-1.5 rounded-full bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-400 px-3 py-1 text-xs font-extrabold uppercase tracking-wide text-amber-950 shadow-sm;
+  }
 }
