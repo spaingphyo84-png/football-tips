@@ -66,6 +66,38 @@ describe('bulk match import (Groq)', () => {
     expect(requestBody.response_format).toEqual({ type: 'json_object' });
   });
 
+  it('infers a missing league from the clubs and keeps the highlighted away favorite', async () => {
+    const fetchMock = jest.fn();
+    fetchMock.mockResolvedValueOnce(
+      groqResponse({
+        matches: [
+          {
+            league: 'Unknown',
+            homeTeam: 'AC Milan',
+            awayTeam: 'Juventus',
+            kickoff: '2026-12-08T19:00:00Z',
+            bodyOdds: '1 -80',
+            favoriteSide: 'AWAY',
+            goalOdds: null,
+            analysis: 'Juventus are highlighted and give the line.',
+          },
+        ],
+      })
+    );
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const admin = await adminToken();
+    const res = await request(app)
+      .post('/api/predictions/import/extract')
+      .set('Authorization', `Bearer ${admin}`)
+      .send({ text: 'AC Milan vs Juventus' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.matches[0].league).toBe('Serie A');
+    expect(res.body.matches[0].favoriteSide).toBe('AWAY');
+    expect(res.body.matches[0].tip).toBe('Juventus 1-80');
+  });
+
   it('retries a Groq 429 response before succeeding', async () => {
     const fetchMock = jest.fn();
     fetchMock.mockResolvedValueOnce({
@@ -273,6 +305,98 @@ describe('bulk match import (Groq)', () => {
     expect(res.body.predictions[0].goalTotalRaw).toBe('2+95');
   });
 
+  it('splits a small batch by confidence and banks the highest-confidence pick', async () => {
+    const admin = await adminToken();
+    const stamp = Date.now();
+    const kickoff = '2026-12-08T19:00:00Z';
+    const items = [
+      { team: 'Low', confidence: 61 },
+      { team: 'Top', confidence: 93 },
+      { team: 'Mid', confidence: 80 },
+    ].map(({ team, confidence }) => ({
+      league: `Confidence Split ${stamp}`,
+      homeTeam: `${team} Home ${stamp}`,
+      awayTeam: `${team} Away ${stamp}`,
+      kickoff,
+      tipType: 'HOME_WIN',
+      tip: `${team} win`,
+      confidence,
+      analysis: 'Reasoning',
+    }));
+
+    const res = await request(app)
+      .post('/api/predictions/import/publish')
+      .set('Authorization', `Bearer ${admin}`)
+      .send({ items });
+
+    expect(res.status).toBe(201);
+    const byTip = Object.fromEntries(res.body.predictions.map((p: any) => [p.tip, p]));
+    expect(byTip['Top win'].isFree).toBe(true);
+    expect(byTip['Mid win'].isFree).toBe(true);
+    expect(byTip['Low win'].isFree).toBe(false);
+    expect(byTip['Top win'].isBanker).toBe(true);
+    expect(res.body.predictions.filter((p: any) => p.isBanker)).toHaveLength(1);
+  });
+
+  it('makes the top three picks free and keeps the rest VIP for a 5+ match batch', async () => {
+    const admin = await adminToken();
+    const stamp = Date.now();
+    const kickoff = '2026-12-08T19:00:00Z';
+    const rows = [
+      { team: 'A', confidence: 60 },
+      { team: 'B', confidence: 95 },
+      { team: 'C', confidence: 70 },
+      { team: 'D', confidence: 88 },
+      { team: 'E', confidence: 75 },
+    ];
+    const items = rows.map(({ team, confidence }) => ({
+      league: `Large Split ${stamp}`,
+      homeTeam: `Home ${team} ${stamp}`,
+      awayTeam: `Away ${team} ${stamp}`,
+      kickoff,
+      tipType: 'HOME_WIN',
+      tip: `${team} win`,
+      confidence,
+      analysis: 'Reasoning',
+    }));
+
+    const res = await request(app)
+      .post('/api/predictions/import/publish')
+      .set('Authorization', `Bearer ${admin}`)
+      .send({ items });
+
+    expect(res.status).toBe(201);
+    const byTip = Object.fromEntries(res.body.predictions.map((p: any) => [p.tip, p]));
+    for (const team of ['B', 'D', 'E']) expect(byTip[`${team} win`].isFree).toBe(true);
+    for (const team of ['A', 'C']) expect(byTip[`${team} win`].isFree).toBe(false);
+    expect(byTip['B win'].isBanker).toBe(true);
+    expect(res.body.predictions.filter((p: any) => p.isBanker)).toHaveLength(1);
+  });
+
+  it('keeps at least one VIP pick when only two matches are published', async () => {
+    const admin = await adminToken();
+    const stamp = Date.now();
+    const items = ['One', 'Two'].map((team) => ({
+      league: `Two Match Split ${stamp}`,
+      homeTeam: `Home ${team} ${stamp}`,
+      awayTeam: `Away ${team} ${stamp}`,
+      kickoff: '2026-12-08T19:00:00Z',
+      tipType: 'HOME_WIN',
+      tip: `${team} win`,
+      confidence: 80,
+      analysis: 'Reasoning',
+    }));
+
+    const res = await request(app)
+      .post('/api/predictions/import/publish')
+      .set('Authorization', `Bearer ${admin}`)
+      .send({ items });
+
+    expect(res.status).toBe(201);
+    expect(res.body.predictions.filter((p: any) => p.isFree)).toHaveLength(1);
+    expect(res.body.predictions.filter((p: any) => !p.isFree)).toHaveLength(1);
+  });
+
   it('rejects malformed publish rows', async () => {
     const admin = await adminToken();
     const res = await request(app)
@@ -387,7 +511,7 @@ describe("today's fixtures and auto-publish (football-data.org + Groq)", () => {
     expect(body.response_format).toBeUndefined();
   });
 
-  it('tags the first three auto-published picks as free and the rest VIP', async () => {
+  it('tags the top two auto-published picks as free and the rest VIP for a 4-match batch', async () => {
     global.fetch = jest.fn().mockResolvedValue(
       groqResponse({
         tipType: 'HOME_WIN',
@@ -420,7 +544,7 @@ describe("today's fixtures and auto-publish (football-data.org + Groq)", () => {
     expect(res.body.predictions.map((p: any) => p.isFree)).toEqual([
       true,
       true,
-      true,
+      false,
       false,
     ]);
 

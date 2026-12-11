@@ -257,8 +257,20 @@ function preparePublishItem(raw: any, index: number): PreparedImportItem {
   };
 }
 
-const FREE_PICK_COUNT = 3;
 const AUTO_SKIP_CONFIDENCE = 72;
+
+/**
+ * Smart Free/VIP split for a published batch:
+ *   total <= 4 -> top 2 highest-confidence picks FREE, rest VIP
+ *   total >= 5 -> top 3 highest-confidence picks FREE, rest VIP
+ * At least one VIP pick is kept whenever a batch has 2+ matches so the VIP
+ * section is never empty after publishing.
+ */
+function freePickCountFor(total: number): number {
+  if (total <= 1) return total;
+  const desired = total >= 5 ? 3 : 2;
+  return Math.min(desired, total - 1);
+}
 
 async function createPreparedBatch(
   items: PreparedImportItem[],
@@ -267,7 +279,6 @@ async function createPreparedBatch(
   const autoGate = options.autoGate !== false;
   return prisma.$transaction(async (tx) => {
     const created: any[] = [];
-    let freeAssigned = 0;
 
     for (const item of items) {
       const isSkipped =
@@ -284,21 +295,11 @@ async function createPreparedBatch(
       });
       if (!match) match = await tx.match.create({ data: item.match });
 
-      // Skipped (risky) picks are stored for the admin review section but never
-      // go live, so they must not consume a Free slot.
-      let isFree = item.prediction.isFree;
-      if (autoGate) {
-        isFree = false;
-        if (!isSkipped && freeAssigned < FREE_PICK_COUNT) {
-          isFree = true;
-          freeAssigned += 1;
-        }
-      }
-
+      // Free/VIP slots are assigned by confidence after the batch is created.
       const prediction = await tx.prediction.create({
         data: {
           ...item.prediction,
-          isFree,
+          isFree: autoGate ? false : item.prediction.isFree,
           isSkipped,
           matchId: match.id,
         },
@@ -306,6 +307,31 @@ async function createPreparedBatch(
       });
       created.push(prediction);
     }
+
+    if (autoGate) {
+      // Skipped (risky) picks stay unpublished and must not consume a Free slot.
+      const published = created.filter((prediction) => !prediction.isSkipped);
+      const ranked = published
+        .map((prediction, index) => ({ prediction, index }))
+        .sort(
+          (a, b) =>
+            b.prediction.confidence - a.prediction.confidence || a.index - b.index
+        )
+        .map(({ prediction }) => prediction);
+      const freeIds = new Set(
+        ranked.slice(0, freePickCountFor(published.length)).map((prediction) => prediction.id)
+      );
+
+      for (const prediction of published) {
+        if (!freeIds.has(prediction.id)) continue;
+        await tx.prediction.update({
+          where: { id: prediction.id },
+          data: { isFree: true },
+        });
+        prediction.isFree = true;
+      }
+    }
+
     return created;
   });
 }
@@ -608,7 +634,9 @@ predictionsRouter.post(
 
     try {
       const created = await createPreparedBatch(prepared);
-      const bankerId = await refreshBankerFlag();
+      const bankerId = await refreshBankerFlag(
+        created.filter((prediction) => !prediction.isSkipped).map((prediction) => prediction.id)
+      );
       for (const prediction of created) {
         prediction.isBanker = prediction.id === bankerId;
       }
@@ -727,15 +755,16 @@ predictionsRouter.post(
       const created = await createPreparedBatch(prepared, {
         skipBelowConfidence: AUTO_SKIP_CONFIDENCE,
       });
-      const bankerId = await refreshBankerFlag();
-      for (const prediction of created) {
-        prediction.isBanker = prediction.id === bankerId;
-      }
 
       // Only confident single picks go live; risky matches stay unpublished and
       // are surfaced in the admin "Skipped / Risky Games" review section.
       const published = created.filter((prediction) => !prediction.isSkipped);
       const skipped = created.filter((prediction) => prediction.isSkipped);
+
+      const bankerId = await refreshBankerFlag(published.map((prediction) => prediction.id));
+      for (const prediction of created) {
+        prediction.isBanker = prediction.id === bankerId;
+      }
 
       void broadcastFreePicks(published);
       res.status(201).json({

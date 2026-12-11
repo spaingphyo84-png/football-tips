@@ -73,6 +73,13 @@ BALANCED 4-WAY SELECTION (strict anti-bias):
 - If the body handicap is too unpredictable or a trap, prefer Goal Over or Goal Under instead of forcing a side.
 - Across a batch of matches the picks must naturally mix Home picks, Away picks, Underdog picks, and Over/Under picks. Do not produce all-home/all-favorite cards.
 
+FORM + ODDS CROSS-CHECK (strict value filter):
+- Before choosing, cross-check the Myanmar Body goal line and Goal Total line against each team's attacking strength (goals for, scoring rate, big chances) and defensive strength (goals against, clean sheets, recent concessions), plus home/away splits and recent form.
+- Only back the favorite's Body line when the team-strength edge matches the handicap direction AND the goal line. A favorite giving "1 -80" needs a clear multi-goal attacking edge and a reliable defense; if the favorite is wasteful or the underdog defends well, prefer the underdog body, Under, or skip.
+- Avoid TRAP lines unless backed by clear superiority: level lines ("=", "= -75", "0", "0 -50") and suspicious plus-modifier lines ("1 +80", "2 +80", "2 +95") on evenly matched, volatile or poorly-informed fixtures. A level line is only playable when one side is clearly stronger in form, squad quality and chance creation.
+- Prioritize CLEAN handicap and over/under edges: standard lines where the stronger side's expected scoring margin clearly covers the line, or totals that match both teams' tempo and goals-for/against trend. Do not force a pick on muddy lines.
+- When stats are thin or the odds conflict with the form picture, reduce confidence (below 70) and prefer the safer goal market.
+
 TRAP ODDS PENALTY (strict): treat suspicious "trap" lines as high risk and score them BELOW 70
 confidence. This especially includes level/negative-modifier traps such as "= -75", "= -85",
 "= -90", "0 -75", and plus-modifier traps against a strong line such as "1 +80", "2 +80" or
@@ -115,7 +122,7 @@ function buildUserPrompt(
       : 'Myanmar Goal Total odds: not provided',
     input.homeStats ? `Home team stats: ${input.homeStats}` : null,
     input.awayStats ? `Away team stats: ${input.awayStats}` : null,
-    'Decide the single best value angle (favorite body / underdog body / over / under). Do NOT default to home or favorite; pick underdog or goals when value is better. Draft the prediction.',
+    'Cross-check the Myanmar body/goal lines against the teams\' attacking and defensive form. Avoid trap level/plus lines unless superiority is clear. Decide the single best clean value angle (favorite body / underdog body / over / under). Do NOT default to home or favorite; pick underdog or goals when value is better. Draft the prediction.',
   ]
     .filter(Boolean)
     .join('\n');

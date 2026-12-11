@@ -38,9 +38,171 @@ const EXTRACT_MODELS = [
   'llama-3.2-90b-vision-preview',
 ];
 
-const EXTRACT_SYSTEM_PROMPT = `Extract 555Mix football fixtures from the screenshot. Return ONLY valid JSON:
-{"matches":[{"league":"string","homeTeam":"string","awayTeam":"string","kickoff":"ISO-8601","bodyOdds":"= -85|null","goalOdds":"2 +95|null","favoriteSide":"HOME|AWAY|null"}]}
-Rules: max 12 matches. Copy odds exactly (null if unclear). favoriteSide is the team holding the handicap/odds box (away can be favorite). Never invent teams/odds. Missing date+known time => next plausible Asia/Yangon ISO-8601. No markdown, no extra keys.`;
+const EXTRACT_SYSTEM_PROMPT = `You are an expert OCR + football odds parser for 555Mix screenshots. Extract the fixtures and return ONLY valid JSON:
+{"matches":[{"league":"string","homeTeam":"string","awayTeam":"string","kickoff":"ISO-8601","bodyOdds":"= -85|null","goalOdds":"2 +95|null","favoriteSide":"HOME|AWAY|null","bodySelection":"HOME|AWAY|null"}]}
+
+FAVORITE TEAM (critical):
+- 555Mix highlights the favorite/handicap team in RED or ORANGE text. Inspect the text color of each team name in the row — do not assume the first/home team is the favorite.
+- The favorite is also the team whose name sits directly beside / owns the Body handicap odds (the team GIVING the line).
+- Set favoriteSide="HOME" ONLY when the HOME team name is red/orange or owns the body odds box. Set favoriteSide="AWAY" when the AWAY team is highlighted or owns the box. NEVER default to HOME. If the highlight is truly unreadable, use null.
+- bodySelection is the side the row's body odds support (usually the highlighted favorite). Use HOME/AWAY when clear, otherwise null.
+
+LEAGUE:
+- Copy the competition header exactly when it is visible.
+- If the header is missing/cropped, infer the official competition from the two club names instead of writing "Unknown". Examples: Juventus vs AC Milan -> "Serie A"; Juventus vs Real Madrid -> "UEFA Champions League"; Arsenal vs Chelsea -> "Premier League"; Shan United vs Yangon United -> "Myanmar National League".
+- Never output "Unknown", "N/A", "TBD" or generic filler when the clubs are recognizable.
+
+ODDS:
+- Copy the Body handicap odds and Goal Total odds exactly as printed (keep +/- signs and goal lines; null if unclear). The integer before +/- is the goal line; the percentage is the exact-line modifier.
+- Do not invent teams, odds, kickoff times or leagues.
+
+Rules: max 12 matches. Missing date + known time => next plausible Asia/Yangon ISO-8601. No markdown, no commentary, no extra keys.`;
+
+interface ClubLeagueGroup {
+  league: string;
+  country: string;
+  teams: string[];
+}
+
+// Lightweight local fallback used only when the screenshot header is missing or
+// the vision model returns a placeholder league. The Groq prompt does the main
+// inference; this keeps "Unknown" from ever reaching the database for common clubs.
+const CLUB_LEAGUE_GROUPS: ClubLeagueGroup[] = [
+  {
+    league: 'Myanmar National League',
+    country: 'MM',
+    teams: ['shan united', 'yangon united', 'ayeyawady united', 'hantharwady', 'myawady'],
+  },
+  {
+    league: 'V.League 1',
+    country: 'VIE',
+    teams: ['hanoi fc', 'hoang anh gia lai', 'becamex binh duong', 'cong an ha noi'],
+  },
+  {
+    league: 'Major League Soccer',
+    country: 'US',
+    teams: ['inter miami', 'la galaxy', 'los angeles fc', 'lafc', 'seattle sounders', 'atlanta united', 'new york red bulls', 'new york city fc', 'toronto fc'],
+  },
+  {
+    league: 'Premier League',
+    country: 'ENG',
+    teams: ['arsenal', 'chelsea', 'manchester united', 'man utd', 'manchester city', 'man city', 'liverpool', 'tottenham', 'newcastle', 'aston villa', 'brighton', 'west ham', 'everton', 'crystal palace', 'fulham', 'brentford', 'nottingham forest', 'wolverhampton', 'wolves', 'bournemouth', 'leicester', 'leeds', 'southampton', 'ipswich'],
+  },
+  {
+    league: 'La Liga',
+    country: 'ESP',
+    teams: ['real madrid', 'barcelona', 'atletico madrid', 'sevilla', 'real sociedad', 'athletic bilbao', 'villarreal', 'valencia', 'real betis', 'girona', 'celta vigo', 'espanyol', 'getafe', 'osasuna', 'mallorca', 'rayo vallecano', 'alaves', 'las palmas'],
+  },
+  {
+    league: 'Serie A',
+    country: 'ITA',
+    teams: ['juventus', 'juve', 'ac milan', 'inter milan', 'internazionale', 'napoli', 'roma', 'lazio', 'atalanta', 'fiorentina', 'bologna', 'torino', 'udinese', 'genoa', 'cagliari', 'empoli', 'hellas verona', 'lecce', 'parma', 'monza', 'como'],
+  },
+  {
+    league: 'Bundesliga',
+    country: 'GER',
+    teams: ['bayern munich', 'bayern', 'borussia dortmund', 'dortmund', 'rb leipzig', 'bayer leverkusen', 'leverkusen', 'eintracht frankfurt', 'stuttgart', 'wolfsburg', 'freiburg', 'mainz', 'werder bremen', 'augsburg', 'hoffenheim', 'union berlin', 'monchengladbach', 'bochum', 'heidenheim', 'st pauli', 'holstein kiel'],
+  },
+  {
+    league: 'Ligue 1',
+    country: 'FRA',
+    teams: ['paris saint-germain', 'paris saint germain', 'psg', 'marseille', 'monaco', 'lyon', 'lille', 'nice', 'lens', 'rennes', 'reims', 'toulouse', 'strasbourg', 'nantes', 'brest', 'auxerre', 'le havre', 'angers', 'saint-etienne', 'montpellier'],
+  },
+  {
+    league: 'Primeira Liga',
+    country: 'POR',
+    teams: ['benfica', 'porto', 'sporting cp', 'sporting lisbon', 'braga', 'vitoria guimaraes'],
+  },
+  {
+    league: 'Eredivisie',
+    country: 'NED',
+    teams: ['ajax', 'psv', 'feyenoord', 'az alkmaar', 'twente', 'utrecht'],
+  },
+  {
+    league: 'Süper Lig',
+    country: 'TUR',
+    teams: ['galatasaray', 'fenerbahce', 'besiktas', 'trabzonspor'],
+  },
+  {
+    league: 'Saudi Pro League',
+    country: 'SAU',
+    teams: ['al hilal', 'al nassr', 'al ittihad', 'al ahli', 'al shabab'],
+  },
+  {
+    league: 'Scottish Premiership',
+    country: 'SCO',
+    teams: ['celtic', 'rangers', 'hearts', 'hibernian', 'aberdeen'],
+  },
+  {
+    league: 'Brasileirão',
+    country: 'BRA',
+    teams: ['flamengo', 'palmeiras', 'corinthians', 'sao paulo', 'santos', 'gremio', 'internacional', 'fluminense', 'botafogo', 'cruzeiro', 'atletico mineiro'],
+  },
+  {
+    league: 'Liga Profesional',
+    country: 'ARG',
+    teams: ['river plate', 'boca juniors', 'racing club', 'independiente', 'san lorenzo', 'velez sarsfield'],
+  },
+  {
+    league: 'J1 League',
+    country: 'JPN',
+    teams: ['kawasaki frontale', 'yokohama f marinos', 'urawa reds', 'kashima antlers', 'vissel kobe'],
+  },
+  {
+    league: 'K League 1',
+    country: 'KOR',
+    teams: ['jeonbuk', 'ulsan', 'fc seoul'],
+  },
+  {
+    league: 'Belgian Pro League',
+    country: 'BEL',
+    teams: ['club brugge', 'anderlecht', 'genk', 'gent'],
+  },
+  {
+    league: 'Super League Greece',
+    country: 'GRE',
+    teams: ['olympiacos', 'panathinaikos', 'aek athens', 'paok'],
+  },
+];
+
+function normalizeTeamName(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function findClubLeague(team: string): ClubLeagueGroup | null {
+  const normalized = normalizeTeamName(team);
+  if (!normalized) return null;
+  for (const group of CLUB_LEAGUE_GROUPS) {
+    if (group.teams.some((alias) => normalized.includes(normalizeTeamName(alias)))) {
+      return group;
+    }
+  }
+  return null;
+}
+
+function inferLeagueFromTeams(homeTeam: string, awayTeam: string): string | null {
+  const home = findClubLeague(homeTeam);
+  const away = findClubLeague(awayTeam);
+  if (home && away) {
+    if (home.country === away.country) return home.league;
+    return 'UEFA Champions League';
+  }
+  return home?.league ?? away?.league ?? null;
+}
+
+const MISSING_LEAGUE_PATTERN =
+  /^(unknown|n\/a|na|none|null|-|\?|tbd|to be determined|imported matches)$/i;
+
+function resolveLeague(rawLeague: unknown, homeTeam: string, awayTeam: string): string {
+  const text = typeof rawLeague === 'string' ? rawLeague.trim() : '';
+  if (text && !MISSING_LEAGUE_PATTERN.test(text)) return text;
+  return inferLeagueFromTeams(homeTeam, awayTeam) ?? DEFAULT_LEAGUE;
+}
 
 const EXTRACT_USER_PROMPT =
   'Extract up to 12 fixtures from this 555Mix image. Return JSON only.';
@@ -91,15 +253,16 @@ function normalizeAiMatches(raw: any, provider: string, now: Date): MatchExtract
 
     const bodyOddsRaw = cleanOdds(item?.bodyOdds ?? item?.bodyOddsRaw);
     const goalTotalRaw = cleanOdds(item?.goalOdds ?? item?.goalTotalRaw);
-    const rawFavorite = String(item?.favoriteSide ?? item?.favorite ?? item?.oddsSide ?? '').toUpperCase();
-    const rawSelection = String(item?.bodySelection ?? '').toUpperCase();
-    const rawSide = String(item?.goalTotalSide ?? '').toUpperCase();
+    const rawFavorite = String(item?.favoriteSide ?? item?.favorite ?? item?.oddsSide ?? '')
+      .trim()
+      .toUpperCase();
+    const rawSelection = String(item?.bodySelection ?? '').trim().toUpperCase();
+    const rawSide = String(item?.goalTotalSide ?? '').trim().toUpperCase();
     const favoriteSide: 'HOME' | 'AWAY' | null =
       rawFavorite === 'HOME' || rawFavorite === 'AWAY' ? rawFavorite : null;
 
     matches.push({
-      league:
-        typeof item?.league === 'string' && item.league.trim() ? item.league.trim() : DEFAULT_LEAGUE,
+      league: resolveLeague(item?.league, homeTeam, awayTeam),
       homeTeam,
       awayTeam,
       kickoff: parseKickoff(item?.kickoff, now),
