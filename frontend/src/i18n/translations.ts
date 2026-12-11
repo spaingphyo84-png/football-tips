@@ -55,8 +55,9 @@ const en: Record<string, string> = {
   'home.free.title': "Today's free picks",
   'home.free.subtitle': 'A taste of our daily analysis — free for everyone.',
   'home.free.empty': 'No free picks published yet. Check back soon.',
+  'home.cycle.window': 'Football Day: {window}',
   'home.cycle.note':
-    'Fresh 555Mix picks arrive daily at 12:00 PM MMT. Previous cycles move to the Track Record.',
+    'Fresh 555Mix picks arrive daily at 12:00 PM MMT. Night matches stay visible until the next noon cleanup, then previous cycles move to the Track Record.',
 
   'home.vip.title': 'VIP picks',
   'home.vip.subtitle': 'Locked premium tips. Unlock the full analysis with a VIP plan.',
@@ -211,7 +212,7 @@ const en: Record<string, string> = {
   'admin.overview.roi': 'ROI',
   'admin.maintenance.title': 'Daily management',
   'admin.maintenance.subtitle':
-    'The Home feed follows the 12:00 PM MMT betting cycle. Results are settled automatically from football-data.org.',
+    'The Home feed follows the Myanmar Football Day (12:00 PM MMT to 11:59 AM MMT). Night matches stay visible until the daily noon cleanup. Results are settled automatically from football-data.org.',
   'admin.maintenance.cycle': 'Current betting day',
   'admin.maintenance.clear': 'Clear Old Matches Now',
   'admin.maintenance.clearing': 'Clearing…',
@@ -463,8 +464,9 @@ const my: Record<string, string> = {
   'home.free.title': 'ယနေ့ အခမဲ့ ရွေးချယ်မှုများ',
   'home.free.subtitle': 'နေ့စဉ် ခွဲခြမ်းစိတ်ဖြာချက်၏ အရသာ — အားလုံးအတွက် အခမဲ့။',
   'home.free.empty': 'အခမဲ့ ရွေးချယ်မှု မထုတ်ဝေရသေးပါ။ မကြာမီ ပြန်ကြည့်ပါ။',
+  'home.cycle.window': 'ဘောလုံးနေ့: {window}',
   'home.cycle.note':
-    '555Mix ရွေးချယ်မှု အသစ်များကို နေ့စဉ် မြန်မာစံတော်ချိန် မွန်းတည့် ၁၂:၀၀ တွင် ရရှိပါသည်။ ယခင်ရက်များကို မှတ်တမ်းသို့ ရွှေ့ထားပါသည်။',
+    '555Mix ရွေးချယ်မှု အသစ်များကို နေ့စဉ် မြန်မာစံတော်ချိန် မွန်းတည့် ၁၂:၀၀ တွင် ရရှိပါသည်။ ညပွဲများကို နောက်နေ့ မွန်းတည့် ၁၂:၀၀ အထိ ပြသထားပြီး ယခင်ရက်များကို မှတ်တမ်းသို့ ရွှေ့ထားပါသည်။',
 
   'home.vip.title': 'VIP ရွေးချယ်မှုများ',
   'home.vip.subtitle': 'သော့ခတ်ထားသော ပရီမီယံ အကြံပြုချက်များ။ VIP အစီအစဉ်ဖြင့် ခွဲခြမ်းစိတ်ဖြာချက်အပြည့်ကို ဖွင့်ပါ။',
@@ -619,8 +621,8 @@ const my: Record<string, string> = {
   'admin.overview.roi': 'ROI',
   'admin.maintenance.title': 'နေ့စဉ် စီမံခန့်ခွဲမှု',
   'admin.maintenance.subtitle':
-    'ပင်မစာမျက်နှာသည် မြန်မာစံတော်ချိန် မွန်းတည့် ၁၂:၀၀ မှ စတင်သော လောင်းကစားရက်ကို လိုက်နာသည်။ ရလဒ်များကို football-data.org မှ အလိုအလျောက် အပြီးသတ်သည်။',
-  'admin.maintenance.cycle': 'လက်ရှိ လောင်းကစားရက်',
+    'ပင်မစာမျက်နှာသည် မြန်မာဘောလုံးနေ့ (မွန်းတည့် ၁၂:၀၀ မှ နောက်နေ့ နံနက် ၁၁:၅၉ အထိ) ကို လိုက်နာသည်။ ညပွဲများကို နေ့စဉ် မွန်းတည့် ရှင်းလင်းချိန်အထိ ပြသထားသည်။ ရလဒ်များကို football-data.org မှ အလိုအလျောက် အပြီးသတ်သည်။',
+  'admin.maintenance.cycle': 'လက်ရှိ ဘောလုံးနေ့',
   'admin.maintenance.clear': 'ပွဲဟောင်းများ ယခု ရှင်းလင်းရန်',
   'admin.maintenance.clearing': 'ရှင်းလင်းနေသည်…',
   'admin.maintenance.clearDone': 'ပွဲဟောင်း {count} ပွဲကို မော်ကွန်းတင်ပြီးပါပြီ။ ပင်မစာမျက်နှာ အသစ်ဖြစ်သွားပါပြီ။',

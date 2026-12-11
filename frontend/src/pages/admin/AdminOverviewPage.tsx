@@ -7,6 +7,7 @@ import { PaymentBadge } from '../../components/Badge';
 import { ErrorState, Spinner } from '../../components/Spinner';
 import { useI18n } from '../../contexts/I18nContext';
 import { formatMMK, formatPercent } from '../../utils/format';
+import { currentFootballDayWindowLabel } from '../../utils/footballDay';
 import { QuickImportUpload } from './QuickImportUpload';
 import { ResultUpload } from './ResultUpload';
 import { SkippedGamesPanel } from './SkippedGamesPanel';
@@ -20,7 +21,9 @@ interface PaymentsResponse {
 interface ArchiveResponse {
   archived: number;
   cycleStart: string;
+  cycleEnd?: string;
   bettingDay: string;
+  footballDayWindow?: string;
 }
 interface ResultCheckResponse {
   checked: number;
@@ -28,16 +31,6 @@ interface ResultCheckResponse {
   settled: number;
   unmatched: number;
 }
-
-function currentBettingDay(): string {
-  const offsetMs = (6 * 60 + 30) * 60 * 1000;
-  const shifted = new Date(Date.now() + offsetMs);
-  if (shifted.getUTCHours() < 12) {
-    shifted.setUTCDate(shifted.getUTCDate() - 1);
-  }
-  return `${shifted.toISOString().slice(0, 10)} 12:00 MMT`;
-}
-
 
 interface PaymentAccountsResponse { accounts: PaymentAccounts }
 
@@ -175,7 +168,7 @@ function DailyMaintenancePanel() {
           {t('admin.maintenance.subtitle')}
         </p>
         <p className="text-xs font-semibold uppercase tracking-wide text-brand-600 dark:text-brand-400">
-          {t('admin.maintenance.cycle')}: {currentBettingDay()}
+          {t('admin.maintenance.cycle')}: {currentFootballDayWindowLabel()}
         </p>
       </div>
 

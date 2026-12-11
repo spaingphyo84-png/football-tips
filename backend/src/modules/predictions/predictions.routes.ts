@@ -12,7 +12,12 @@ import { settleExtractedResults } from '../../services/resultSettlement';
 import { refreshBankerFlag } from '../../services/banker';
 import { uploadImportImage } from '../../middleware/upload';
 import { ApiError } from '../../middleware/error';
-import { bettingCycleLabel, bettingCycleStart } from '../../utils/bettingDay';
+import {
+  bettingCycleLabel,
+  footballDayEnd,
+  footballDayStart,
+  footballDayWindowLabel,
+} from '../../utils/bettingDay';
 import { broadcastFreePicks } from '../../services/telegram';
 
 export const predictionsRouter = Router();
@@ -359,10 +364,13 @@ predictionsRouter.get('/', optionalAuth, async (req, res) => {
     include: { match: true },
     orderBy: { publishedAt: 'desc' },
   });
+  const now = new Date();
   res.json({
     canViewFull,
-    bettingDay: bettingCycleLabel(),
-    cycleStart: bettingCycleStart().toISOString(),
+    bettingDay: bettingCycleLabel(now),
+    footballDayWindow: footballDayWindowLabel(now),
+    cycleStart: footballDayStart(now).toISOString(),
+    cycleEnd: footballDayEnd(now).toISOString(),
     predictions: predictions.map((prediction) =>
       serializePrediction(prediction, canViewFull)
     ),

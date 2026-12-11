@@ -8,11 +8,17 @@ import { StatsPanel } from '../components/StatsPanel';
 import { useAuth } from '../contexts/AuthContext';
 import { useI18n } from '../contexts/I18nContext';
 import { SparklesIcon, TrophyIcon } from '../components/icons';
+import {
+  currentFootballDayWindowLabel,
+  formatFootballDayWindow,
+} from '../utils/footballDay';
 
 interface PredictionsResponse {
   canViewFull: boolean;
   bettingDay?: string;
+  footballDayWindow?: string;
   cycleStart?: string;
+  cycleEnd?: string;
   predictions: Prediction[];
 }
 
@@ -33,6 +39,13 @@ export function HomePage() {
   });
 
   const allPredictions = predictionsQuery.data?.predictions ?? [];
+  const footballDayWindow =
+    predictionsQuery.data?.footballDayWindow ||
+    formatFootballDayWindow(
+      predictionsQuery.data?.cycleStart,
+      predictionsQuery.data?.cycleEnd
+    ) ||
+    currentFootballDayWindowLabel();
   const bankerFirst = (a: Prediction, b: Prediction) =>
     Number(b.isBanker) - Number(a.isBanker);
   const freePicks = allPredictions
@@ -98,6 +111,9 @@ export function HomePage() {
             </h2>
             <p className="text-sm text-slate-500 dark:text-slate-400">
               {t('home.free.subtitle')}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {t('home.cycle.window', { window: footballDayWindow })}
             </p>
             <p className="mt-1 text-xs font-medium text-brand-600 dark:text-brand-400">
               {t('home.cycle.note')}

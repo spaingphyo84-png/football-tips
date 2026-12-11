@@ -5,8 +5,10 @@ import { teamNameSimilarity } from '../utils/teamMatch';
 import { refreshBankerFlag } from './banker';
 import {
   bettingCycleLabel,
-  bettingCycleStart,
-  nextBettingCycleStart,
+  footballDayEnd,
+  footballDayStart,
+  footballDayWindowLabel,
+  nextFootballDayStart,
 } from '../utils/bettingDay';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -16,7 +18,9 @@ const MIN_TEAM_SIMILARITY = 0.58;
 export interface ArchiveSummary {
   archived: number;
   cycleStart: string;
+  cycleEnd: string;
   bettingDay: string;
+  footballDayWindow: string;
 }
 
 export interface FinishedFixture {
@@ -61,11 +65,15 @@ function requiredApiKey(): string {
 }
 
 /**
- * Mark every match whose kickoff falls before the current 12:00 PM MMT cycle as
- * archived. Settled predictions stay visible in the public Track Record.
+ * Mark every match whose kickoff falls before the current 12:00 PM MMT Football
+ * Day as archived. This runs at noon, never at midnight, so late-night European
+ * fixtures stay on the Home feed through the night and morning.
+ *
+ * Archiving only hides matches from the Home feed; settled predictions remain in
+ * the permanent public Track Record (history/stats do not filter archivedAt).
  */
 export async function archiveOldMatches(now: Date = new Date()): Promise<ArchiveSummary> {
-  const cycleStart = bettingCycleStart(now);
+  const cycleStart = footballDayStart(now);
   const result = await prisma.match.updateMany({
     where: { archivedAt: null, kickoff: { lt: cycleStart } },
     data: { archivedAt: now },
@@ -78,7 +86,9 @@ export async function archiveOldMatches(now: Date = new Date()): Promise<Archive
   return {
     archived: result.count,
     cycleStart: cycleStart.toISOString(),
+    cycleEnd: footballDayEnd(now).toISOString(),
     bettingDay: bettingCycleLabel(now),
+    footballDayWindow: footballDayWindowLabel(now),
   };
 }
 
@@ -385,7 +395,7 @@ async function safeVipExpiry(): Promise<void> {
 }
 
 function scheduleDailyArchive(): void {
-  const next = nextBettingCycleStart(new Date());
+  const next = nextFootballDayStart(new Date());
   const delay = Math.max(1000, next.getTime() - Date.now() + 5000);
   archiveTimer = setTimeout(async () => {
     await safeArchive();
@@ -394,8 +404,9 @@ function scheduleDailyArchive(): void {
 }
 
 /**
- * Start the daily 12:00 PM MMT archive job and the 30-minute result checker.
- * Safe to call once from the server entrypoint (never in tests).
+ * Start the daily 12:00 PM MMT (05:30 UTC) archive job and the 30-minute result
+ * checker. The archive timer is anchored to the Football Day boundary, not to
+ * local midnight. Safe to call once from the server entrypoint (never in tests).
  */
 export function startMaintenanceScheduler(): void {
   if (schedulerStarted) return;
@@ -412,7 +423,7 @@ export function startMaintenanceScheduler(): void {
 
   log(
     'scheduler',
-    `Started: archive at 12:00 MMT daily, results every ${env.football.resultCheckIntervalMinutes} min, VIP expiry hourly.`
+    `Started: archive at 12:00 MMT (05:30 UTC) daily, results every ${env.football.resultCheckIntervalMinutes} min, VIP expiry hourly.`
   );
 }
 
