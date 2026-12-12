@@ -26,10 +26,14 @@ interface ArchiveResponse {
   footballDayWindow?: string;
 }
 interface ResultCheckResponse {
+  provider?: string;
+  providers?: string[];
+  usedFallback?: boolean;
   checked: number;
   matched: number;
   settled: number;
   unmatched: number;
+  notes?: string;
 }
 
 interface PaymentAccountsResponse { accounts: PaymentAccounts }
@@ -140,7 +144,7 @@ function DailyMaintenancePanel() {
   });
 
   const checkMutation = useMutation({
-    mutationFn: () => api.post<ResultCheckResponse>('/api/matches/auto-check'),
+    mutationFn: () => api.post<ResultCheckResponse>('/api/matches/auto-sync'),
     onSuccess: (data) => {
       setError(null);
       setMessage(

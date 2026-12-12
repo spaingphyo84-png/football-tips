@@ -37,10 +37,10 @@ export function PredictionCard({
         isBanker ? 'banker-card' : ''
       }`}
     >
-      {isBanker && (
+      {(isBanker || ('isSuperBanker' in prediction && prediction.isSuperBanker)) && (
         <div className="banker-badge">
           <span aria-hidden>🔥</span>
-          {t('prediction.banker')}
+          {'isSuperBanker' in prediction && prediction.isSuperBanker ? t('prediction.superBanker') : t('prediction.banker')}
         </div>
       )}
       <div className="flex items-start justify-between gap-3">
@@ -68,7 +68,7 @@ export function PredictionCard({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        {side && (
+        {!locked && side && (
           <span
             className={`badge font-bold ${
               side === 'HOME'
@@ -88,13 +88,18 @@ export function PredictionCard({
         <span className="badge bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
           {t(`tipType.${prediction.tipType}`)}
         </span>
-        {prediction.bodyOddsRaw && (
+        {locked && typeof prediction.confidence === 'number' && (
+          <span className="badge bg-amber-100 font-bold text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
+            {prediction.confidence}% Confidence 🔥
+          </span>
+        )}
+        {!locked && prediction.bodyOddsRaw && (
           <span className="badge bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300">
             {t('prediction.bodyOdds')}: {prediction.bodyOddsRaw}
             {prediction.bodySelection ? ` (${t(`pick.${prediction.bodySelection}`)})` : ''}
           </span>
         )}
-        {prediction.goalTotalRaw && (
+        {!locked && prediction.goalTotalRaw && (
           <span className="badge bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300">
             {t('prediction.goalTotal')}: {prediction.goalTotalRaw}
             {prediction.goalTotalSide ? ` (${t(`pick.${prediction.goalTotalSide}`)})` : ''}
@@ -114,7 +119,7 @@ export function PredictionCard({
         </div>
         <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
           <div
-            className={`h-full rounded-full bg-brand-500 ${locked ? 'blur-sm' : ''}`}
+            className="h-full rounded-full bg-gradient-to-r from-amber-400 to-brand-500"
             style={{
               width: `${Math.max(0, Math.min(100, prediction.confidence ?? 65))}%`,
             }}
@@ -122,51 +127,69 @@ export function PredictionCard({
         </div>
       </div>
 
-      <div
-        className={`rounded-xl bg-slate-50 p-4 dark:bg-slate-950/60 ${
-          locked ? 'select-none blur-[2px]' : ''
-        }`}
-      >
-        <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-          {t('prediction.tip')}
-        </p>
-        {locked ? (
-          <p className="mt-1 flex items-center gap-2 text-sm font-semibold text-slate-400">
-            <LockIcon className="h-4 w-4" />
-            {t('prediction.locked')}
+      <div className="relative overflow-hidden rounded-xl bg-slate-50 p-4 dark:bg-slate-950/60">
+        <div className={locked ? 'select-none blur-md filter' : ''}>
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+            {t('prediction.tip')}
           </p>
-        ) : (
-          <>
-            <p className="mt-1 text-base font-bold text-brand-700 dark:text-brand-400">
-              {prediction.tip}
-            </p>
-            {'recommendedPick' in prediction && prediction.recommendedPick && (
-              <p className="mt-1 text-sm font-medium text-slate-600 dark:text-slate-300">
-                {prediction.recommendedPick}
-              </p>
-            )}
-            {'predictedScore' in prediction && prediction.predictedScore && (
+          {locked ? (
+            <>
+              <p className="mt-1 text-base font-bold text-slate-700 dark:text-slate-200">Home Team -1.0</p>
+              <p className="mt-1 text-sm font-medium text-slate-500">Recommended: Home handicap pick</p>
               <p className="mt-2 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                {t('prediction.predictedScore')}:{' '}
-                <span className="text-sm font-bold text-slate-700 dark:text-slate-200">
-                  {prediction.predictedScore}
-                </span>
+                {t('prediction.predictedScore')}: <span className="text-sm font-bold text-slate-700 dark:text-slate-200">2 - 0</span>
               </p>
-            )}
-          </>
+            </>
+          ) : (
+            <>
+              <p className="mt-1 text-base font-bold text-brand-700 dark:text-brand-400">
+                {prediction.tip}
+              </p>
+              {'recommendedPick' in prediction && prediction.recommendedPick && (
+                <p className="mt-1 text-sm font-medium text-slate-600 dark:text-slate-300">
+                  {prediction.recommendedPick}
+                </p>
+              )}
+              {'predictedScore' in prediction && prediction.predictedScore && (
+                <p className="mt-2 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                  {t('prediction.predictedScore')}:{' '}
+                  <span className="text-sm font-bold text-slate-700 dark:text-slate-200">
+                    {prediction.predictedScore}
+                  </span>
+                </p>
+              )}
+            </>
+          )}
+        </div>
+        {locked && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-white/30 px-4 text-center backdrop-blur-[2px] dark:bg-slate-950/30">
+            <div className="rounded-full bg-amber-500/90 p-2 text-white shadow">
+              <LockIcon className="h-4 w-4" />
+            </div>
+            <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
+              {t('vip.card.lockedTitle')}
+            </p>
+          </div>
         )}
       </div>
 
-      <div>
-        <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-          {t('prediction.analysis')}
-        </p>
-        {locked ? (
-          <p className="mt-1 text-sm text-slate-400">{t('prediction.lockedAnalysis')}</p>
-        ) : (
-          <p className="mt-1 whitespace-pre-line text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-            {prediction.analysis}
+      <div className="relative overflow-hidden rounded-xl">
+        <div className={locked ? 'select-none blur-md filter' : ''}>
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+            {t('prediction.analysis')}
           </p>
+          {locked ? (
+            <p className="mt-1 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+              ဤပွဲအတွက် အိမ်ရှင်အသင်းသည် ပိုမိုအားသာပြီး ဂိုးပိုင်းခြားနိုင်ခြေ မြင့်မားပါသည်။ မြန်မာ odds အရ တန်ဖိုးရှိသော ရွေးချယ်မှုဖြစ်သည်။
+            </p>
+          ) : (
+            <p className="mt-1 whitespace-pre-line text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+              {prediction.analysis}
+            </p>
+          )}
+        </div>
+        {locked && (
+          <div className="absolute inset-x-0 bottom-0 top-5 rounded-xl bg-gradient-to-t from-white/70 to-transparent dark:from-slate-900/60" />
         )}
       </div>
 
@@ -180,7 +203,7 @@ export function PredictionCard({
       {locked && (
         <Link to="/subscribe" className="btn btn-primary w-full">
           <LockIcon className="h-4 w-4" />
-          {t('home.vip.locked')}
+          {t('vip.card.lockedCta')}
         </Link>
       )}
     </article>

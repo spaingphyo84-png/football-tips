@@ -4,13 +4,13 @@ Express + TypeScript + Prisma API for the daily football tips platform.
 
 - Local development and tests use SQLite (`prisma/schema.prisma`).
 - Production uses PostgreSQL (`prisma/postgres/schema.prisma` + committed migrations).
-- The daily 12:00 PM MMT archive job and the 30-minute result checker start with the API.
+- The daily 12:00 PM MMT archive job and the 15-minute auto result sync start with the API. Results come from football-data.org with a free ESPN scoreboard fallback.
 
 ## Requirements
 
 - Node.js **20+** (uses native `fetch` / `AbortSignal.timeout`)
 - PostgreSQL **14+** for production
-- A [football-data.org](https://www.football-data.org/) API key for live fixtures/results
+- A [football-data.org](https://www.football-data.org/) API key for live fixtures/results. The result sync also falls back to ESPN's public scoreboard when the key is missing or a minor league is not covered.
 - A Groq API key for AI prediction drafts (or another supported provider)
 
 ## Required production environment variables
@@ -27,8 +27,8 @@ Express + TypeScript + Prisma API for the daily football tips platform.
 Common optional variables: `PORT` (default `4000`), `NODE_ENV=production`,
 `JWT_EXPIRES_IN` (default `7d`), `AI_PROVIDER` (`groq|openai|anthropic|mock`),
 `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `FOOTBALL_API_BASE`,
-`FOOTBALL_FINISHED_LOOKBACK_DAYS` (default `10`),
-`RESULT_CHECK_INTERVAL_MINUTES` (default `30`), `UPLOAD_DIR` (default `uploads/receipts`).
+`ESPN_API_BASE`, `FOOTBALL_FINISHED_LOOKBACK_DAYS` (default `10`),
+`RESULT_CHECK_INTERVAL_MINUTES` (default `15`), `UPLOAD_DIR` (default `uploads/receipts`).
 
 See `.env.example` for the full list. Never commit a real `.env`.
 

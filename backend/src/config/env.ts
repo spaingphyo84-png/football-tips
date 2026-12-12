@@ -48,8 +48,10 @@ export const env = {
     provider: process.env.FOOTBALL_PROVIDER ?? 'football-data',
     apiKey: process.env.FOOTBALL_DATA_API_KEY ?? process.env.FOOTBALL_API_KEY ?? '',
     apiBase: (process.env.FOOTBALL_API_BASE ?? 'https://api.football-data.org/v4').replace(/\/$/, ''),
+    espnApiBase: (process.env.ESPN_API_BASE ??
+      'https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard').replace(/\/$/, ''),
     finishedLookbackDays: positiveNumber(process.env.FOOTBALL_FINISHED_LOOKBACK_DAYS, 10),
-    resultCheckIntervalMinutes: positiveNumber(process.env.RESULT_CHECK_INTERVAL_MINUTES, 30),
+    resultCheckIntervalMinutes: positiveNumber(process.env.RESULT_CHECK_INTERVAL_MINUTES, 15),
   },
   telegram: {
     botToken: process.env.TELEGRAM_BOT_TOKEN ?? '',

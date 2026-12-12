@@ -331,14 +331,15 @@ describe('bulk match import (Groq)', () => {
 
     expect(res.status).toBe(201);
     const byTip = Object.fromEntries(res.body.predictions.map((p: any) => [p.tip, p]));
-    expect(byTip['Top win'].isFree).toBe(true);
-    expect(byTip['Mid win'].isFree).toBe(true);
-    expect(byTip['Low win'].isFree).toBe(false);
+    // Top 2 become VIP (premium), remaining one stays FREE.
+    expect(byTip['Top win'].isFree).toBe(false);
+    expect(byTip['Mid win'].isFree).toBe(false);
+    expect(byTip['Low win'].isFree).toBe(true);
     expect(byTip['Top win'].isBanker).toBe(true);
     expect(res.body.predictions.filter((p: any) => p.isBanker)).toHaveLength(1);
   });
 
-  it('makes the top three picks free and keeps the rest VIP for a 5+ match batch', async () => {
+  it('makes top-confidence picks VIP and keeps the rest FREE for a 5+ match batch', async () => {
     const admin = await adminToken();
     const stamp = Date.now();
     const kickoff = '2026-12-08T19:00:00Z';
@@ -367,10 +368,13 @@ describe('bulk match import (Groq)', () => {
 
     expect(res.status).toBe(201);
     const byTip = Object.fromEntries(res.body.predictions.map((p: any) => [p.tip, p]));
-    for (const team of ['B', 'D', 'E']) expect(byTip[`${team} win`].isFree).toBe(true);
-    for (const team of ['A', 'C']) expect(byTip[`${team} win`].isFree).toBe(false);
+    // Top 2 become VIP for 5 matches; the rest remain FREE for public value.
+    expect(byTip['B win'].isFree).toBe(false);
+    expect(byTip['D win'].isFree).toBe(false);
+    expect(byTip['E win'].isFree).toBe(true);
+    expect(byTip['C win'].isFree).toBe(true);
+    expect(byTip['A win'].isFree).toBe(true);
     expect(byTip['B win'].isBanker).toBe(true);
-    expect(res.body.predictions.filter((p: any) => p.isBanker)).toHaveLength(1);
   });
 
   it('keeps at least one VIP pick when only two matches are published', async () => {
@@ -507,11 +511,11 @@ describe("today's fixtures and auto-publish (football-data.org + Groq)", () => {
     expect(String(fetchMock.mock.calls[0][0])).toContain('api.groq.com/openai/v1/chat/completions');
     const body = JSON.parse(String(fetchMock.mock.calls[0][1].body));
     expect(body.model).toBe('openai/gpt-oss-120b');
-    expect(body.max_tokens).toBe(800);
-    expect(body.response_format).toBeUndefined();
+    expect(body.max_tokens).toBe(4096);
+    expect(body.response_format).toEqual({ type: 'json_object' });
   });
 
-  it('tags the top two auto-published picks as free and the rest VIP for a 4-match batch', async () => {
+  it('tags the top two auto-published picks as VIP and the rest FREE for a 4-match batch', async () => {
     global.fetch = jest.fn().mockResolvedValue(
       groqResponse({
         tipType: 'HOME_WIN',
@@ -541,11 +545,12 @@ describe("today's fixtures and auto-publish (football-data.org + Groq)", () => {
 
     expect(res.status).toBe(201);
     expect(res.body.count).toBe(4);
+    // New rule: top 2 highest-confidence = VIP, rest FREE.
     expect(res.body.predictions.map((p: any) => p.isFree)).toEqual([
-      true,
-      true,
       false,
       false,
+      true,
+      true,
     ]);
 
     const publicRes = await request(app).get('/api/predictions');

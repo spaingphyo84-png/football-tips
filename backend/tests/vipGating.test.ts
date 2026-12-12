@@ -58,9 +58,11 @@ describe('VIP access gating', () => {
     expect(paid.locked).toBe(true);
     expect(paid.tip).toBeNull();
     expect(paid.analysis).toBeNull();
-    expect(paid.confidence).toBeNull();
+    expect(typeof paid.confidence).toBe('number');
     expect(paid.predictedScore).toBeNull();
     expect(paid.recommendedPick).toBeNull();
+    expect(paid.bodyOddsRaw).toBeNull();
+    expect(paid.goalTotalRaw).toBeNull();
     expect(paid.match.homeTeam).toBeTruthy();
   });
 
@@ -89,6 +91,8 @@ describe('VIP access gating', () => {
     expect(teaser.analysis).toBeNull();
     expect(teaser.predictedScore).toBeNull();
     expect(teaser.recommendedPick).toBeNull();
+    expect(teaser.bodyOddsRaw).toBeNull();
+    expect(typeof teaser.confidence).toBe('number');
     expect(teaser.match.homeTeam).toBeTruthy();
   });
 
@@ -183,9 +187,10 @@ describe('VIP access gating', () => {
     expect(guestRow).toBeTruthy();
     expect(guestRow.locked).toBe(true);
     expect(guestRow.tip).toBeNull();
-    expect(guestRow.confidence).toBeNull();
+    expect(typeof guestRow.confidence).toBe('number');
     expect(guestRow.predictedScore).toBeNull();
     expect(guestRow.recommendedPick).toBeNull();
+    expect(guestRow.bodyOddsRaw).toBeNull();
     expect(guestRow.resultStatus).toBe('WIN');
 
     const { token: freeToken } = await registerUser(uniqueEmail('historyfree'));

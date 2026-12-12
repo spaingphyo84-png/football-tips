@@ -16,10 +16,23 @@ const STOP_WORDS = new Set([
   'the',
   'cd',
   'de',
+  'del',
   'of',
   'ss',
   'as',
   'calcio',
+  'fk',
+  'sk',
+  'if',
+  'ff',
+  'bk',
+  'ca',
+  'ec',
+  'se',
+  'sv',
+  'sp',
+  'al',
+  'el',
 ]);
 
 const ALIASES: Record<string, string> = {
@@ -28,16 +41,20 @@ const ALIASES: Record<string, string> = {
   spurs: 'tottenham',
   wolves: 'wolverhampton',
   wanderers: 'wolverhampton',
-  brighton: 'brighton',
-  newcastle: 'newcastle',
-  west: 'west',
   st: 'saint',
+  ste: 'sainte',
   olympique: 'olympique',
   atletico: 'atletico',
   athletic: 'atletico',
-  bilbao: 'bilbao',
   inter: 'internazionale',
-  milan: 'milan',
+  milano: 'milan',
+  munchen: 'munich',
+  psg: 'paris saint germain',
+  juve: 'juventus',
+  barca: 'barcelona',
+  glasgow: 'glasgow',
+  lisbon: 'lisbon',
+  sporting: 'sporting',
 };
 
 function stripDiacritics(value: string): string {
@@ -45,15 +62,15 @@ function stripDiacritics(value: string): string {
 }
 
 export function normalizeTeamName(name: string): string {
-  return stripDiacritics(String(name ?? ''))
+  const expanded = stripDiacritics(String(name ?? ''))
     .toLowerCase()
     .replace(/&/g, ' and ')
     .replace(/[^a-z0-9]+/g, ' ')
     .split(' ')
-    .map((token) => ALIASES[token] ?? token)
-    .filter((token) => token && !STOP_WORDS.has(token))
-    .join(' ')
-    .trim();
+    .flatMap((token) => (ALIASES[token] ?? token).split(' '))
+    .filter((token) => token && !STOP_WORDS.has(token));
+
+  return [...new Set(expanded)].join(' ').trim();
 }
 
 function bigrams(value: string): Set<string> {
@@ -89,6 +106,17 @@ function tokenJaccard(a: string, b: string): number {
   return intersection / union;
 }
 
+function tokenSubsetScore(a: string, b: string): number {
+  const aTokens = new Set(a.split(' ').filter(Boolean));
+  const bTokens = new Set(b.split(' ').filter(Boolean));
+  if (aTokens.size === 0 || bTokens.size === 0) return 0;
+
+  const [small, large] =
+    aTokens.size <= bTokens.size ? [aTokens, bTokens] : [bTokens, aTokens];
+  for (const token of small) if (!large.has(token)) return 0;
+  return 0.82 + 0.18 * (small.size / large.size);
+}
+
 /** Similarity in [0, 1] between two free-form team names. */
 export function teamNameSimilarity(left: string, right: string): number {
   const a = normalizeTeamName(left);
@@ -99,11 +127,14 @@ export function teamNameSimilarity(left: string, right: string): number {
   const compactA = a.replace(/\s+/g, '');
   const compactB = b.replace(/\s+/g, '');
   const jaccard = tokenJaccard(a, b);
-  const dice = diceCoefficient(compactA, compactB);
+  const subset = tokenSubsetScore(a, b);
+  const dice = diceCoefficient(compactA, compactB) * 0.75;
+  const sortedDice =
+    diceCoefficient(a.split(' ').sort().join(''), b.split(' ').sort().join('')) * 0.75;
   const containment =
     a.includes(b) || b.includes(a)
       ? Math.min(a.length, b.length) / Math.max(a.length, b.length)
       : 0;
 
-  return Math.max(jaccard, dice, containment);
+  return Math.max(jaccard, subset, dice, sortedDice, containment);
 }

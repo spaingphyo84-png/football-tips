@@ -58,6 +58,7 @@ export interface Prediction {
   isFree: boolean;
   isVip: boolean;
   isBanker: boolean;
+  isSuperBanker?: boolean;
   isSkipped: boolean;
   publishedAt: string;
   bodyOddsRaw: string | null;
@@ -70,6 +71,7 @@ export interface Prediction {
   goalTotalSide: 'OVER' | 'UNDER' | null;
   resultStatus: ResultStatus;
   profitUnits: number | null;
+  settledAt?: string | null;
   locked: boolean;
 }
 
@@ -94,6 +96,7 @@ export interface PredictionTeaser {
   predictedScore: string | null;
   recommendedPick: string | null;
   isBanker?: boolean;
+  isSuperBanker?: boolean;
   isSkipped?: boolean;
   locked: boolean;
 }
@@ -118,6 +121,7 @@ export interface HistoryPrediction {
   goalTotalSide: 'OVER' | 'UNDER' | null;
   resultStatus: ResultStatus;
   profitUnits: number | null;
+  settledAt?: string | null;
   locked?: boolean;
 }
 
@@ -134,10 +138,19 @@ export interface StatsBucket {
   profitUnits: number;
 }
 
+export interface VipStreak {
+  last5Settled: number;
+  last5Wins: number;
+  winStreak: number;
+}
+
 export interface StatsResult {
   overall: StatsBucket;
   byLeague: Record<string, StatsBucket>;
   byMonth: Record<string, StatsBucket>;
+  vip?: StatsBucket;
+  free?: StatsBucket;
+  vipStreak?: VipStreak;
 }
 
 export interface Payment {

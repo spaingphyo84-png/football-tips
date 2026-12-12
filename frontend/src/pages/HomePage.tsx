@@ -5,6 +5,7 @@ import type { Prediction, StatsResult } from '../api/types';
 import { PredictionCard } from '../components/PredictionCard';
 import { ErrorState, Spinner } from '../components/Spinner';
 import { StatsPanel } from '../components/StatsPanel';
+import { VipPromoBanner } from '../components/VipPromoBanner';
 import { useAuth } from '../contexts/AuthContext';
 import { useI18n } from '../contexts/I18nContext';
 import { SparklesIcon, TrophyIcon } from '../components/icons';
@@ -12,6 +13,7 @@ import {
   currentFootballDayWindowLabel,
   formatFootballDayWindow,
 } from '../utils/footballDay';
+import { formatPercent, formatUnits } from '../utils/format';
 
 interface PredictionsResponse {
   canViewFull: boolean;
@@ -19,6 +21,7 @@ interface PredictionsResponse {
   footballDayWindow?: string;
   cycleStart?: string;
   cycleEnd?: string;
+  vipTeaser?: { vipCount: number; superBankerCount: number; maxVipConfidence: number };
   predictions: Prediction[];
 }
 
@@ -39,6 +42,7 @@ export function HomePage() {
   });
 
   const allPredictions = predictionsQuery.data?.predictions ?? [];
+  const canViewFull = predictionsQuery.data?.canViewFull ?? false;
   const footballDayWindow =
     predictionsQuery.data?.footballDayWindow ||
     formatFootballDayWindow(
@@ -54,6 +58,14 @@ export function HomePage() {
   const vipPicks = allPredictions
     .filter((prediction) => !prediction.isFree)
     .sort(bankerFirst);
+
+  const vipStats = statsQuery.data?.vip;
+  const vipStreak = statsQuery.data?.vipStreak;
+  const vipTeaser = predictionsQuery.data?.vipTeaser ?? {
+    vipCount: vipPicks.length,
+    superBankerCount: vipPicks.filter((p) => p.isSuperBanker).length,
+    maxVipConfidence: vipPicks.reduce((m, p) => Math.max(m, p.confidence ?? 0), 0),
+  };
 
   return (
     <div className="container-page space-y-14">
@@ -99,7 +111,39 @@ export function HomePage() {
             onRetry={() => void statsQuery.refetch()}
           />
         ) : (
-          <StatsPanel stats={statsQuery.data.overall} />
+          <div className="space-y-4">
+            <StatsPanel stats={statsQuery.data.overall} />
+            {vipStats && (
+              <div className="card overflow-hidden border-amber-200/70 bg-gradient-to-r from-amber-50 to-emerald-50 dark:border-amber-800/40 dark:from-amber-950/20 dark:to-emerald-950/20">
+                <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                      {t('home.vipTrack.title')}
+                    </p>
+                    <p className="text-sm text-slate-600 dark:text-slate-300">{t('home.vipTrack.subtitle')}</p>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <div>
+                      <p className="text-[11px] font-medium uppercase text-slate-500 dark:text-slate-400">{t('home.vipTrack.winRate')}</p>
+                      <p className="text-xl font-extrabold text-emerald-600 dark:text-emerald-400">{formatPercent(vipStats.winRate)}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] font-medium uppercase text-slate-500 dark:text-slate-400">{t('home.vipTrack.profit')}</p>
+                      <p className="text-xl font-extrabold text-amber-600 dark:text-amber-400">{formatUnits(vipStats.profitUnits)}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] font-medium uppercase text-slate-500 dark:text-slate-400">{t('home.vipTrack.wins')}</p>
+                      <p className="text-xl font-extrabold text-slate-800 dark:text-slate-100">{vipStats.wins}</p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] font-medium uppercase text-slate-500 dark:text-slate-400">{t('home.vipTrack.streak')}</p>
+                      <p className="text-xl font-extrabold text-slate-800 dark:text-slate-100">{vipStreak?.winStreak ?? 0}</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
         )}
       </section>
 
@@ -156,6 +200,18 @@ export function HomePage() {
             {t('home.vip.unlock')}
           </Link>
         </div>
+
+        <VipPromoBanner
+          vipCount={vipTeaser.vipCount}
+          superBankerCount={vipTeaser.superBankerCount}
+          maxVipConfidence={vipTeaser.maxVipConfidence}
+          vipWinRate={vipStats?.winRate}
+          vipWinStreak={vipStreak?.winStreak}
+          last5Wins={vipStreak?.last5Wins}
+          last5Settled={vipStreak?.last5Settled}
+          canViewFull={canViewFull}
+        />
+
         {predictionsQuery.isLoading ? (
           <div className="flex justify-center py-6">
             <Spinner />

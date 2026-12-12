@@ -174,6 +174,7 @@ export async function settleExtractedResults(
         data: {
           resultStatus: settlement.outcome,
           profitUnits: settlement.profitUnits,
+          settledAt: now,
         },
       });
     });

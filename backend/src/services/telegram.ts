@@ -105,6 +105,33 @@ export async function notifyAdminNewPayment(payment: any): Promise<void> {
   await tgCall('sendMessage', { chat_id, text: caption, reply_markup });
 }
 
+export async function notifyAdminAutoSettlement(summary: {
+  settled: number;
+  providers: string[];
+  matches: { fixture: string; finalScore: string; settled: number }[];
+}): Promise<void> {
+  if (!enabled() || summary.settled <= 0 || env.nodeEnv === 'test') return;
+
+  const lines = [
+    '✅ Auto-settlement complete',
+    `Settled ${summary.settled} prediction(s) across ${summary.matches.length} match(es).`,
+    summary.providers.length ? `Providers: ${summary.providers.join(', ')}` : '',
+    '',
+  ].filter(Boolean);
+
+  for (const match of summary.matches.slice(0, 10)) {
+    lines.push(`• ${match.fixture} — ${match.finalScore} (${match.settled} pick${match.settled === 1 ? '' : 's'})`);
+  }
+  if (summary.matches.length > 10) {
+    lines.push(`…and ${summary.matches.length - 10} more match(es).`);
+  }
+
+  await tgCall('sendMessage', {
+    chat_id: env.telegram.adminChatId,
+    text: lines.join('\n').slice(0, 4096),
+  });
+}
+
 async function answerCallback(callbackQueryId: string, text: string): Promise<void> {
   await tgCall('answerCallbackQuery', { callback_query_id: callbackQueryId, text, show_alert: false });
 }

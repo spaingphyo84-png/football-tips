@@ -1,6 +1,7 @@
 import { env } from '../config/env';
 import { groqChatCompletion } from '../utils/groq';
 import { parseMyanmarOdds, NormalizedMyanmarOdds } from '../utils/myanmarOdds';
+import { formatMatchFormContext, getMatchFormContext } from './teamForm';
 
 export interface AiDraftInput {
   league: string;
@@ -31,7 +32,7 @@ export interface AiDraft {
   };
 }
 
-const PREDICTION_MAX_TOKENS = 800;
+const PREDICTION_MAX_TOKENS = 4096;
 
 const TIP_TYPES = [
   'HOME_WIN',
@@ -45,56 +46,39 @@ const TIP_TYPES = [
 ];
 
 const SYSTEM_PROMPT = `You are a football prediction analyst for a Myanmar tips platform.
-You MUST understand Myanmar odds notation used for Body (Asian handicap) and Goal Total markets.
-Whitespace around the sign is ignored, and "=" is an optional stand-in for goal line 0:
-- "= " or "=" means level / 0 handicap (a draw is a push/void).
-- "= -85", "=-85", "0-85" or "-85" means goal line 0 with a -85% exact-line modifier.
-- "= +30" or "=+30" means goal line 0 with a +30% exact-line modifier.
-- "1 -80" or "1-80" means goal line 1 with a -80% exact-line modifier.
-- "1 +95" or "1+95" means goal line 1 with a +95% exact-line modifier.
-- "2 +95" or "2+95" means goal line 2 with a +95% exact-line modifier.
-- The integer before "-" or "+" is the goal line (0, 1, 2, 3...).
-- "-" means a MINUS percentage modifier applied at the exact line: e.g. "1-50" = goal line 1;
-  if the margin equals 1 goal the favorite LOSES 50% of the stake.
-- "+" means a PLUS percentage modifier applied at the exact line: e.g. "2+30" = goal line 2;
-  if the margin/total equals 2 goals the favorite/over WINS 30% of the stake.
-The modifier percentage is a stake adjustment at the exact line, NOT a standard Asian
-quarter-ball line shift. Reason about the handicap direction and goal line before choosing a tip.
+Understand Myanmar odds for Body (Asian handicap) and Goal Total. Whitespace around signs is ignored and "=" means goal line 0.
+- "= -85"/"=-85" => line 0, -85% exact-line modifier. "= +30" => line 0, +30%.
+- "1 -80" => line 1, -80%. "2 +95" => line 2, +95%. Integer before +/- is the goal line.
+- "-" = minus modifier at exact line (favorite loses part of stake at exact margin). "+" = plus modifier at exact line.
+Modifiers are stake adjustments at the exact line, NOT Asian quarter shifts.
 
-FAVORITE SIDE (555Mix): "favoriteSide" tells you which team owns the handicap/odds box (the team GIVING the line). HOME and AWAY only describe venue — the AWAY team can be the favorite. Never assume the home team is the favorite. Read favoriteSide before choosing a body pick.
+FAVORITE SIDE (555Mix): "favoriteSide" is the team GIVING the handicap (can be HOME or AWAY). Never assume home is favorite.
 
-BALANCED 4-WAY SELECTION (strict anti-bias):
-- NEVER default to the Home team or to the favorite.
-- Evaluate 4 distinct angles for every match before deciding:
-  1) Favorite Body (back the handicap giver) — only when line/value/form clearly support it.
-  2) Underdog Body (back the team receiving the handicap) — STRONGLY consider when the favorite gives a heavy minus line like "1 -80", "2 -50", "1+80" trap, or when the underdog defense/form is solid.
-  3) Goal Over — when pace, styles, or goal line value point to goals.
-  4) Goal Under — when the line is inflated, teams are cagey, or matchup is tight.
-- If the body handicap is too unpredictable or a trap, prefer Goal Over or Goal Under instead of forcing a side.
-- Across a batch of matches the picks must naturally mix Home picks, Away picks, Underdog picks, and Over/Under picks. Do not produce all-home/all-favorite cards.
+SUPER BANKER / TOP VIP SAFETY RULES (strict):
+- NEVER pick heavy body handicaps (goal line 1+, 1.5, 2+ body handicap, e.g. "1 -80", "2 -50", "1+80" on a big favorite) as a high-confidence/BANKER/top VIP pick.
+- For highest-confidence picks (80+), prioritize ONLY: (A) Over/Under goal lines backed by recent goal averages/scored-conceded form, OR (B) low-risk level/small body lines "=" / "0" / "-50" where a draw can still return half/full stake.
+- If only a heavy handicap is available, lower confidence below 75 and prefer the safer goal market.
 
-FORM + ODDS CROSS-CHECK (strict value filter):
-- Before choosing, cross-check the Myanmar Body goal line and Goal Total line against each team's attacking strength (goals for, scoring rate, big chances) and defensive strength (goals against, clean sheets, recent concessions), plus home/away splits and recent form.
-- Only back the favorite's Body line when the team-strength edge matches the handicap direction AND the goal line. A favorite giving "1 -80" needs a clear multi-goal attacking edge and a reliable defense; if the favorite is wasteful or the underdog defends well, prefer the underdog body, Under, or skip.
-- Avoid TRAP lines unless backed by clear superiority: level lines ("=", "= -75", "0", "0 -50") and suspicious plus-modifier lines ("1 +80", "2 +80", "2 +95") on evenly matched, volatile or poorly-informed fixtures. A level line is only playable when one side is clearly stronger in form, squad quality and chance creation.
-- Prioritize CLEAN handicap and over/under edges: standard lines where the stronger side's expected scoring margin clearly covers the line, or totals that match both teams' tempo and goals-for/against trend. Do not force a pick on muddy lines.
-- When stats are thin or the odds conflict with the form picture, reduce confidence (below 70) and prefer the safer goal market.
+BALANCED 4-WAY SELECTION (anti-bias):
+- Evaluate: 1) Favorite Body, 2) Underdog Body, 3) Goal Over, 4) Goal Under. Never default to home/favorite.
+- Prefer underdog body on trap/heavy lines. Prefer Over/Under when side handicap is risky.
+- Mix home/away/underdog/over-under across a batch.
 
-TRAP ODDS PENALTY (strict): treat suspicious "trap" lines as high risk and score them BELOW 70
-confidence. This especially includes level/negative-modifier traps such as "= -75", "= -85",
-"= -90", "0 -75", and plus-modifier traps against a strong line such as "1 +80", "2 +80" or
-"1 +95" on evenly matched, volatile or poorly-informed matchups. Do NOT copy a high confidence
-just because a line looks generous — a generous line is usually a trap. Only award 72+ when the
-handicap direction, goal line, modifier and team form all clearly align. Never inflate confidence.
+FORM + ODDS VALUE FILTER:
+- Use provided live recent form (goals scored/conceded, W/D/L, averages) together with Myanmar odds before deciding.
+- Back favorite body only when edge matches the line; avoid trap level/plus lines ("= -75","0 -50","1 +80","2 +95") unless superiority is clear.
+- If odds conflict with form or info is thin, lower confidence (<70) and prefer safer goal market.
+
+TRAP PENALTY: suspicious trap lines score BELOW 70 unless handicap direction, line, modifier and form all align. Never inflate confidence.
 
 Return ONLY a JSON object with keys:
-  "tipType"   one of ${TIP_TYPES.join(', ')}
-  "tip"       a short English pick label naming the actual side/market (e.g. "Arsenal -1" or "Chelsea +1 (underdog)" or "Over 2.5" or "Under 3")
-  "recommendedPick" a short Burmese recommendation that clearly states the chosen side/market (e.g. "အဝေးကွင်း Arsenal -1 ရွေးပါ" / "အိမ်ရှင် underdog +1 ရွေးပါ" / "ဂိုးပေါ် Over 2.5 ရွေးပါ" / "ဂိုးအောက် Under 3 ရွေးပါ")
-  "predictedScore" the most likely final score as "H - A" (e.g. "2 - 1") from the home-vs-away perspective
+  "tipType" one of ${TIP_TYPES.join(', ')}
+  "tip" short English pick label naming the real side/market (e.g. "Under 2.5", "Over 2.5", "Team A =0 (level)")
+  "recommendedPick" short Burmese recommendation stating chosen side/market
+  "predictedScore" most likely final score as "H - A"
   "confidence" integer 0-100
-  "analysis"  2-4 Burmese sentences explaining the reasoning, which side is favorite (from favoriteSide), and the Myanmar odds interpretation. Mention underdog/value when you pick underdog.
-Return valid JSON only. If a field is uncertain, use a safe fallback value but never break JSON. No markdown fences.`;
+  "analysis" CONCISE Burmese summary, MAX 2 sentences and MAX 250 characters total. Mention key form/goal-average reason and the odds/value reason.
+Return valid JSON only. No markdown fences. Never write long analysis.`;
 
 function buildUserPrompt(
   input: AiDraftInput,
@@ -120,9 +104,9 @@ function buildUserPrompt(
           input.goalTotalSide ? `, side ${input.goalTotalSide}` : ''
         }`
       : 'Myanmar Goal Total odds: not provided',
-    input.homeStats ? `Home team stats: ${input.homeStats}` : null,
-    input.awayStats ? `Away team stats: ${input.awayStats}` : null,
-    'Cross-check the Myanmar body/goal lines against the teams\' attacking and defensive form. Avoid trap level/plus lines unless superiority is clear. Decide the single best clean value angle (favorite body / underdog body / over / under). Do NOT default to home or favorite; pick underdog or goals when value is better. Draft the prediction.',
+    input.homeStats ? `Home team stats/form: ${input.homeStats}` : null,
+    input.awayStats ? `Away team stats/form: ${input.awayStats}` : null,
+    'Use the live recent form/goals averages above with the Myanmar odds. Never make a heavy 1+/1.5/2+ body handicap a top-confidence/BANKER pick; for 80+ confidence prefer Over/Under backed by goal averages or low-risk level/= /-50 lines. Pick the safest high-probability angle.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -141,6 +125,16 @@ function normalizeScore(value: unknown): string {
   return `${Number(match[1])} - ${Number(match[2])}`;
 }
 
+function trimAnalysis(value: unknown, fallback: string): string {
+  const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+  const base = text || fallback;
+  // Keep at most 2 sentences.
+  const parts = base.match(/[^.!?。！？]+[.!?。！？]?/g)?.map((s) => s.trim()).filter(Boolean) ?? [base];
+  let out = parts.slice(0, 2).join(' ').trim();
+  if (out.length > 250) out = out.slice(0, 247).trimEnd() + '...';
+  return out || fallback;
+}
+
 function normalizeDraft(
   raw: any,
   provider: string,
@@ -153,10 +147,10 @@ function normalizeDraft(
     tipType,
     tip,
     confidence: clampConfidence(raw?.confidence),
-    analysis:
-      typeof raw?.analysis === 'string' && raw.analysis.trim()
-        ? raw.analysis.trim()
-        : 'No analysis provided.',
+    analysis: trimAnalysis(
+      raw?.analysis,
+      'Myanmar odds အပေါ် အခြေခံ၍ တန်ဖိုးရှိသော ရွေးချယ်မှုဖြစ်သည်။'
+    ),
     predictedScore: normalizeScore(raw?.predictedScore),
     recommendedPick:
       typeof raw?.recommendedPick === 'string' && raw.recommendedPick.trim()
@@ -230,13 +224,74 @@ async function chatCompletionJson(options: {
   return parseJsonContent(content);
 }
 
+function buildFallbackDraft(
+  input: AiDraftInput,
+  body: NormalizedMyanmarOdds | null,
+  goal: NormalizedMyanmarOdds | null
+): AiDraft {
+  const favHome = input.favoriteSide === 'HOME';
+  const favAway = input.favoriteSide === 'AWAY';
+  const pickAwayUnderdog = body && favHome;
+  const pickHomeUnderdog = body && favAway;
+  const pickGoal = !body && !!goal;
+  const side = input.goalTotalSide === 'UNDER' ? 'UNDER' : 'OVER';
+
+  let tipType = 'HOME_WIN';
+  let tip = `${input.homeTeam} win`;
+  let recommendedPick = `${input.homeTeam} ကို ရွေးချယ်ပါ`;
+  let confidence = 58;
+
+  if (pickAwayUnderdog) {
+    tipType = 'ASIAN_HANDICAP';
+    tip = `${input.awayTeam} ${input.bodyOddsRaw} (underdog)`;
+    recommendedPick = `အဝေး ${input.awayTeam} ${input.bodyOddsRaw} (underdog) ရွေးပါ`;
+    confidence = 63;
+  } else if (pickHomeUnderdog) {
+    tipType = 'ASIAN_HANDICAP';
+    tip = `${input.homeTeam} ${input.bodyOddsRaw} (underdog)`;
+    recommendedPick = `အိမ်ရှင် ${input.homeTeam} ${input.bodyOddsRaw} (underdog) ရွေးပါ`;
+    confidence = 63;
+  } else if (body) {
+    tipType = 'ASIAN_HANDICAP';
+    const favTeam = favAway ? input.awayTeam : input.homeTeam;
+    tip = `${favTeam} ${input.bodyOddsRaw}`;
+    recommendedPick = `${favAway ? 'အဝေး' : 'အိမ်ရှင်'} ${favTeam} ${input.bodyOddsRaw} ရွေးပါ`;
+    confidence = 64;
+  } else if (pickGoal) {
+    tipType = side;
+    tip = `${side === 'OVER' ? 'Over' : 'Under'} ${goal?.goalLine ?? ''}`.trim();
+    recommendedPick = side === 'OVER' ? `ဂိုးပေါ် Over ${goal?.goalLine ?? ''} ရွေးပါ` : `ဂိုးအောက် Under ${goal?.goalLine ?? ''} ရွေးပါ`;
+    confidence = 62;
+  }
+
+  const lineText = body
+    ? `Body ${input.bodyOddsRaw}`
+    : goal
+      ? `Goal ${input.goalTotalRaw}`
+      : 'odds မရှင်းလင်း';
+  const analysis = body
+    ? `${lineText} အပေါ် မူတည်၍ ${favAway ? input.awayTeam : input.homeTeam} ဘက်မှ ဦးစားပေးထားသော်လည်း တန်ဖိုးအနေဖြင့် ${recommendedPick.replace(' ရွေးပါ', '')} ကို ဦးစားပေးပါသည်။`.slice(0, 250)
+    : `${input.homeTeam} vs ${input.awayTeam} ပွဲအတွက် ${lineText} ကို အခြေခံ၍ သတိထားရွေးချယ်သင့်သော ဈေးကွက်ဖြစ်ပါသည်။`.slice(0, 250);
+
+  return {
+    tipType,
+    tip,
+    confidence,
+    analysis,
+    predictedScore: '1 - 1',
+    recommendedPick,
+    provider: 'fallback',
+    normalized: { body, goalTotal: goal },
+  };
+}
+
 async function groqDraft(
   input: AiDraftInput,
   body: NormalizedMyanmarOdds | null,
   goal: NormalizedMyanmarOdds | null
 ): Promise<AiDraft> {
   if (!env.ai.groqApiKey) throw new Error('GROQ_API_KEY is not configured.');
-  const raw = await groqChatCompletion({
+  const payload = {
     model: env.ai.groqPredictionModel,
     messages: [
       { role: 'system', content: SYSTEM_PROMPT },
@@ -244,10 +299,23 @@ async function groqDraft(
     ],
     temperature: 0.2,
     maxTokens: PREDICTION_MAX_TOKENS,
-    reasoningEffort: 'low',
+    reasoningEffort: 'low' as const,
     timeoutMs: 60000,
-  });
-  return normalizeDraft(raw, 'groq', body, goal);
+  };
+
+  try {
+    const raw = await groqChatCompletion({ ...payload, responseFormat: { type: 'json_object' } });
+    return normalizeDraft(raw, 'groq', body, goal);
+  } catch (err) {
+    console.warn('[aiPrediction] groq JSON draft failed, retrying once:', (err as Error).message);
+    try {
+      const raw = await groqChatCompletion(payload);
+      return normalizeDraft(raw, 'groq', body, goal);
+    } catch (retryErr) {
+      console.warn('[aiPrediction] groq draft retry failed, using fallback:', (retryErr as Error).message);
+      return buildFallbackDraft(input, body, goal);
+    }
+  }
 }
 
 async function openAiDraft(
@@ -307,16 +375,36 @@ async function anthropicDraft(
 /**
  * Real AI draft generator. No mock fallback.
  */
-export async function generatePredictionDraft(input: AiDraftInput): Promise<AiDraft> {
-  const body = input.bodyOddsRaw ? parseMyanmarOdds(input.bodyOddsRaw) : null;
-  const goal = input.goalTotalRaw ? parseMyanmarOdds(input.goalTotalRaw) : null;
+async function enrichWithLiveForm(input: AiDraftInput): Promise<AiDraftInput> {
+  if (input.homeStats || input.awayStats) return input;
+  // Keep unit tests deterministic (they mock fetch for Groq only).
+  if (env.nodeEnv === 'test') return input;
+  try {
+    const form = await getMatchFormContext(input.homeTeam, input.awayTeam);
+    const line = formatMatchFormContext(form);
+    if (!line) return input;
+    // Feed the same context into both slots so prompt always sees it.
+    return {
+      ...input,
+      homeStats: input.homeStats || line,
+      awayStats: input.awayStats || 'See live form context above (same source).',
+    };
+  } catch {
+    return input;
+  }
+}
 
-  if (input.bodyOddsRaw && !body) throw new Error('Invalid Myanmar body odds notation');
-  if (input.goalTotalRaw && !goal) throw new Error('Invalid Myanmar goal total odds notation');
+export async function generatePredictionDraft(input: AiDraftInput): Promise<AiDraft> {
+  const enriched = await enrichWithLiveForm(input);
+  const body = enriched.bodyOddsRaw ? parseMyanmarOdds(enriched.bodyOddsRaw) : null;
+  const goal = enriched.goalTotalRaw ? parseMyanmarOdds(enriched.goalTotalRaw) : null;
+
+  if (enriched.bodyOddsRaw && !body) throw new Error('Invalid Myanmar body odds notation');
+  if (enriched.goalTotalRaw && !goal) throw new Error('Invalid Myanmar goal total odds notation');
 
   const provider = env.ai.provider;
-  if (provider === 'groq') return groqDraft(input, body, goal);
-  if (provider === 'openai') return openAiDraft(input, body, goal);
-  if (provider === 'anthropic') return anthropicDraft(input, body, goal);
+  if (provider === 'groq') return groqDraft(enriched, body, goal);
+  if (provider === 'openai') return openAiDraft(enriched, body, goal);
+  if (provider === 'anthropic') return anthropicDraft(enriched, body, goal);
   throw new Error(`Unsupported AI provider: ${String(provider)}`);
 }

@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Request, Response, Router } from 'express';
 import { body, param } from 'express-validator';
 import { prisma } from '../../lib/prisma';
 import { authenticate, requireRole } from '../../middleware/auth';
@@ -27,17 +27,21 @@ matchesRouter.post('/archive', async (_req, res) => {
 });
 
 /**
- * Manual "Auto-Check Results Now": fetch recently FINISHED fixtures from
- * football-data.org, record final scores and settle our predictions.
+ * Manual "⚡ Auto-Sync Results Now": fetch finished fixtures from
+ * football-data.org + ESPN, fuzzy-match teams/date, then settle with the
+ * existing Myanmar handicap rules. Kept alongside /auto-sync for old clients.
  */
-matchesRouter.post('/auto-check', async (_req, res) => {
+async function handleAutoSync(_req: Request, res: Response) {
   try {
     const summary = await runResultCheck();
     res.json(summary);
   } catch (err) {
     res.status(502).json({ error: (err as Error).message });
   }
-});
+}
+
+matchesRouter.post('/auto-sync', handleAutoSync);
+matchesRouter.post('/auto-check', handleAutoSync);
 
 matchesRouter.get('/', async (_req, res) => {
   const matches = await prisma.match.findMany({
@@ -106,7 +110,7 @@ matchesRouter.patch(
         }),
         prisma.prediction.updateMany({
           where: { matchId: match.id },
-          data: { resultStatus: 'VOID', profitUnits: 0 },
+          data: { resultStatus: 'VOID', profitUnits: 0, settledAt: new Date() },
         }),
       ]);
       await refreshBankerFlag();
@@ -129,6 +133,7 @@ matchesRouter.patch(
         data: {
           resultStatus: settlement.outcome,
           profitUnits: settlement.profitUnits,
+          settledAt: new Date(),
         },
       });
     });

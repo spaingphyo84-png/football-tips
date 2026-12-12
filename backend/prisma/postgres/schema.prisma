@@ -99,6 +99,8 @@ model Prediction {
   isFree   Boolean   @default(false)
   // Highest-confidence pick of the current 12:00 PM MMT cycle ("Banker of the Day").
   isBanker Boolean   @default(false)
+  // Top 1-2 surest VIP picks (confidence >= 80) marked as Super Banker.
+  isSuperBanker Boolean @default(false)
   // Risky match auto-skipped during screenshot auto-publish (confidence < 72).
   isSkipped Boolean  @default(false)
   publishedAt DateTime @default(now())
@@ -120,6 +122,8 @@ model Prediction {
   // "PENDING" | "WIN" | "HALF_WIN" | "LOSS" | "HALF_LOSS" | "PUSH" | "VOID"
   resultStatus String    @default("PENDING")
   profitUnits  Float?
+  // Set automatically when the result is settled (manual or auto-sync).
+  settledAt    DateTime?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
@@ -128,6 +132,7 @@ model Prediction {
   @@index([matchId])
   @@index([isFree])
   @@index([isBanker])
+  @@index([isSuperBanker])
   @@index([isSkipped])
   @@index([resultStatus])
 }

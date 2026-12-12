@@ -90,27 +90,30 @@ function serializePrediction(prediction: any, canViewFull: boolean) {
     id: prediction.id,
     matchId: prediction.matchId,
     match: prediction.match,
+    // Keep tipType visible for card labeling; sensitive pick details are nulled below when locked.
     tipType: prediction.tipType,
     tip: locked ? null : prediction.tip,
-    confidence: locked ? null : prediction.confidence,
+    confidence: prediction.confidence,
     analysis: locked ? null : prediction.analysis,
     predictedScore: locked ? null : prediction.predictedScore,
     recommendedPick: locked ? null : prediction.recommendedPick,
     isFree: prediction.isFree,
     isVip: !prediction.isFree,
     isBanker: prediction.isBanker,
+    isSuperBanker: Boolean(prediction.isSuperBanker),
     isSkipped: prediction.isSkipped,
     publishedAt: prediction.publishedAt,
-    bodyOddsRaw: prediction.bodyOddsRaw,
-    bodyGoalLine: prediction.bodyGoalLine,
-    bodyModifierPct: prediction.bodyModifierPct,
-    bodySelection: prediction.bodySelection,
-    goalTotalRaw: prediction.goalTotalRaw,
-    goalGoalLine: prediction.goalGoalLine,
-    goalModifierPct: prediction.goalModifierPct,
-    goalTotalSide: prediction.goalTotalSide,
+    bodyOddsRaw: locked ? null : prediction.bodyOddsRaw,
+    bodyGoalLine: locked ? null : prediction.bodyGoalLine,
+    bodyModifierPct: locked ? null : prediction.bodyModifierPct,
+    bodySelection: locked ? null : prediction.bodySelection,
+    goalTotalRaw: locked ? null : prediction.goalTotalRaw,
+    goalGoalLine: locked ? null : prediction.goalGoalLine,
+    goalModifierPct: locked ? null : prediction.goalModifierPct,
+    goalTotalSide: locked ? null : prediction.goalTotalSide,
     resultStatus: prediction.resultStatus,
     profitUnits: prediction.profitUnits,
+    settledAt: prediction.settledAt,
     locked,
   };
 }
@@ -266,15 +269,20 @@ const AUTO_SKIP_CONFIDENCE = 72;
 
 /**
  * Smart Free/VIP split for a published batch:
- *   total <= 4 -> top 2 highest-confidence picks FREE, rest VIP
- *   total >= 5 -> top 3 highest-confidence picks FREE, rest VIP
- * At least one VIP pick is kept whenever a batch has 2+ matches so the VIP
- * section is never empty after publishing.
+ * - Top 2-3 highest-confidence picks become VIP (the "banker" tier)
+ * - All remaining picks become FREE so public users still get value
+ * - At least 1 free pick is kept whenever there are 2+ matches
+ * This makes VIP the premium high-confidence layer while keeping the feed active.
  */
+function vipPickCountFor(total: number): number {
+  if (total <= 1) return 0;
+  const desired = total >= 6 ? 3 : 2;
+  return Math.max(1, Math.min(desired, total - 1));
+}
+
 function freePickCountFor(total: number): number {
   if (total <= 1) return total;
-  const desired = total >= 5 ? 3 : 2;
-  return Math.min(desired, total - 1);
+  return Math.max(1, total - vipPickCountFor(total));
 }
 
 async function createPreparedBatch(
@@ -301,10 +309,11 @@ async function createPreparedBatch(
       if (!match) match = await tx.match.create({ data: item.match });
 
       // Free/VIP slots are assigned by confidence after the batch is created.
+      // Default to FREE so any unexpected failure never leaks VIP picks publicly.
       const prediction = await tx.prediction.create({
         data: {
           ...item.prediction,
-          isFree: autoGate ? false : item.prediction.isFree,
+          isFree: autoGate ? true : item.prediction.isFree,
           isSkipped,
           matchId: match.id,
         },
@@ -314,7 +323,7 @@ async function createPreparedBatch(
     }
 
     if (autoGate) {
-      // Skipped (risky) picks stay unpublished and must not consume a Free slot.
+      // Skipped (risky) picks stay unpublished and must not consume a slot.
       const published = created.filter((prediction) => !prediction.isSkipped);
       const ranked = published
         .map((prediction, index) => ({ prediction, index }))
@@ -323,17 +332,28 @@ async function createPreparedBatch(
             b.prediction.confidence - a.prediction.confidence || a.index - b.index
         )
         .map(({ prediction }) => prediction);
-      const freeIds = new Set(
-        ranked.slice(0, freePickCountFor(published.length)).map((prediction) => prediction.id)
+      const vipIds = new Set(
+        ranked.slice(0, vipPickCountFor(published.length)).map((prediction) => prediction.id)
       );
 
       for (const prediction of published) {
-        if (!freeIds.has(prediction.id)) continue;
+        const isFree = !vipIds.has(prediction.id);
         await tx.prediction.update({
           where: { id: prediction.id },
-          data: { isFree: true },
+          data: { isFree },
         });
-        prediction.isFree = true;
+        prediction.isFree = isFree;
+      }
+
+      // Mark top 1-2 VIP high-confidence picks as Super Bankers.
+      const vipRanked = published
+        .filter((p) => !p.isFree && p.confidence >= 80)
+        .sort((a, b) => b.confidence - a.confidence || String(a.id).localeCompare(String(b.id)));
+      const superIds = new Set(vipRanked.slice(0, 2).map((p) => p.id));
+      for (const prediction of published) {
+        const isSuperBanker = superIds.has(prediction.id);
+        await tx.prediction.update({ where: { id: prediction.id }, data: { isSuperBanker } });
+        prediction.isSuperBanker = isSuperBanker;
       }
     }
 
@@ -348,8 +368,38 @@ predictionsRouter.get('/stats', async (_req, res) => {
   const predictions = await prisma.prediction.findMany({
     where: { isSkipped: false },
     include: { match: true },
+    orderBy: [{ settledAt: 'desc' }, { publishedAt: 'desc' }],
   });
-  res.json(computeStats(predictions as never));
+  const overall = computeStats(predictions as never);
+  const vip = computeStats((predictions as any[]).filter((p) => !p.isFree) as never);
+  const free = computeStats((predictions as any[]).filter((p) => p.isFree) as never);
+
+  const vipSettled = (predictions as any[]).filter(
+    (p) => !p.isFree && p.resultStatus !== 'PENDING'
+  );
+  const last5Vip = vipSettled.slice(0, 5);
+  const last5VipWins = last5Vip.filter(
+    (p) => p.resultStatus === 'WIN' || p.resultStatus === 'HALF_WIN'
+  ).length;
+
+  res.json({
+    ...overall,
+    vip: vip.overall,
+    free: free.overall,
+    vipStreak: {
+      last5Settled: last5Vip.length,
+      last5Wins: last5VipWins,
+      winStreak: (() => {
+        let n = 0;
+        for (const p of vipSettled) {
+          if (p.resultStatus === 'WIN' || p.resultStatus === 'HALF_WIN') n += 1;
+          else if (p.resultStatus === 'LOSS' || p.resultStatus === 'HALF_LOSS') break;
+          else continue;
+        }
+        return n;
+      })(),
+    },
+  });
 });
 
 predictionsRouter.get('/', optionalAuth, async (req, res) => {
@@ -365,15 +415,20 @@ predictionsRouter.get('/', optionalAuth, async (req, res) => {
     orderBy: { publishedAt: 'desc' },
   });
   const now = new Date();
+  const serialized = predictions.map((prediction) => serializePrediction(prediction, canViewFull));
+  const vipCount = serialized.filter((p) => !p.isFree).length;
+  const superBankerCount = serialized.filter((p) => !p.isFree && p.isSuperBanker).length;
+  const maxVipConfidence = serialized
+    .filter((p) => !p.isFree && typeof p.confidence === 'number')
+    .reduce((m, p) => Math.max(m, Number(p.confidence)), 0);
   res.json({
     canViewFull,
     bettingDay: bettingCycleLabel(now),
     footballDayWindow: footballDayWindowLabel(now),
     cycleStart: footballDayStart(now).toISOString(),
     cycleEnd: footballDayEnd(now).toISOString(),
-    predictions: predictions.map((prediction) =>
-      serializePrediction(prediction, canViewFull)
-    ),
+    vipTeaser: { vipCount, superBankerCount, maxVipConfidence },
+    predictions: serialized,
   });
 });
 
@@ -390,30 +445,34 @@ predictionsRouter.get('/teasers', optionalAuth, async (req, res) => {
 
   res.json({
     canViewFull,
-    teasers: predictions.map((prediction) => ({
-      id: prediction.id,
-      match: prediction.match,
-      tipType: prediction.tipType,
-      publishedAt: prediction.publishedAt,
-      bodyOddsRaw: prediction.bodyOddsRaw,
-      bodyGoalLine: prediction.bodyGoalLine,
-      bodyModifierPct: prediction.bodyModifierPct,
-      bodySelection: prediction.bodySelection,
-      goalTotalRaw: prediction.goalTotalRaw,
-      goalGoalLine: prediction.goalGoalLine,
-      goalModifierPct: prediction.goalModifierPct,
-      goalTotalSide: prediction.goalTotalSide,
-      tip: canViewFull ? prediction.tip : null,
-      analysis: canViewFull ? prediction.analysis : null,
-      predictedScore: canViewFull ? prediction.predictedScore : null,
-      recommendedPick: canViewFull ? prediction.recommendedPick : null,
-      confidence: canViewFull ? prediction.confidence : null,
-      isFree: prediction.isFree,
-      isVip: !prediction.isFree,
-      isBanker: prediction.isBanker,
-      isSkipped: prediction.isSkipped,
-      locked: !canViewFull,
-    })),
+    teasers: predictions.map((prediction) => {
+      const locked = !canViewFull;
+      return {
+        id: prediction.id,
+        match: prediction.match,
+        tipType: prediction.tipType,
+        publishedAt: prediction.publishedAt,
+        // Never leak premium pick details in teaser payload.
+        bodyOddsRaw: locked ? null : prediction.bodyOddsRaw,
+        bodyGoalLine: locked ? null : prediction.bodyGoalLine,
+        bodyModifierPct: locked ? null : prediction.bodyModifierPct,
+        bodySelection: locked ? null : prediction.bodySelection,
+        goalTotalRaw: locked ? null : prediction.goalTotalRaw,
+        goalGoalLine: locked ? null : prediction.goalGoalLine,
+        goalModifierPct: locked ? null : prediction.goalModifierPct,
+        goalTotalSide: locked ? null : prediction.goalTotalSide,
+        tip: locked ? null : prediction.tip,
+        analysis: locked ? null : prediction.analysis,
+        predictedScore: locked ? null : prediction.predictedScore,
+        recommendedPick: locked ? null : prediction.recommendedPick,
+        confidence: prediction.confidence,
+        isFree: prediction.isFree,
+        isVip: !prediction.isFree,
+        isBanker: prediction.isBanker,
+        isSkipped: prediction.isSkipped,
+        locked,
+      };
+    }),
   });
 });
 
@@ -440,21 +499,23 @@ predictionsRouter.get('/history', optionalAuth, async (req, res) => {
         match: prediction.match,
         tipType: prediction.tipType,
         tip: locked ? null : prediction.tip,
-        confidence: locked ? null : prediction.confidence,
+        confidence: prediction.confidence,
         predictedScore: locked ? null : prediction.predictedScore,
         recommendedPick: locked ? null : prediction.recommendedPick,
         isFree: prediction.isFree,
         isVip: !prediction.isFree,
         isBanker: prediction.isBanker,
+        isSuperBanker: Boolean((prediction as any).isSuperBanker),
         isSkipped: prediction.isSkipped,
         locked,
         publishedAt: prediction.publishedAt,
-        bodyOddsRaw: prediction.bodyOddsRaw,
-        bodySelection: prediction.bodySelection,
-        goalTotalRaw: prediction.goalTotalRaw,
-        goalTotalSide: prediction.goalTotalSide,
+        bodyOddsRaw: locked ? null : prediction.bodyOddsRaw,
+        bodySelection: locked ? null : prediction.bodySelection,
+        goalTotalRaw: locked ? null : prediction.goalTotalRaw,
+        goalTotalSide: locked ? null : prediction.goalTotalSide,
         resultStatus: prediction.resultStatus,
         profitUnits: prediction.profitUnits,
+        settledAt: prediction.settledAt,
       };
     }),
   });
