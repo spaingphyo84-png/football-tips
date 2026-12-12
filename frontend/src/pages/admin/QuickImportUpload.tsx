@@ -304,7 +304,7 @@ export function QuickImportUpload() {
           </label>
           <button
             type="button"
-            className="btn btn-primary"
+            className="btn btn-primary min-h-[44px] w-full sm:w-auto"
             onClick={() => uploadMutation.mutate()}
             disabled={pending}
           >

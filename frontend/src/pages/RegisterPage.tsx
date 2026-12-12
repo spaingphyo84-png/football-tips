@@ -98,7 +98,7 @@ export function RegisterPage() {
 
           {error && <p className="field-error">{error}</p>}
 
-          <button type="submit" className="btn btn-primary w-full" disabled={isSubmitting}>
+          <button type="submit" className="btn btn-primary min-h-[44px] w-full" disabled={isSubmitting}>
             {isSubmitting ? t('common.loading') : t('auth.registerButton')}
           </button>
         </form>

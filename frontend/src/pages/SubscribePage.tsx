@@ -224,7 +224,7 @@ export function SubscribePage() {
         </div>
       )}
 
-      <form className="card max-w-2xl space-y-4 p-6" onSubmit={onSubmit}>
+      <form className="card w-full max-w-2xl space-y-4 p-4 sm:p-6" onSubmit={onSubmit}>
         <h2 className="text-lg font-bold">{t('subscribe.choosePlan')}</h2>
 
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-900/40">
@@ -288,9 +288,9 @@ export function SubscribePage() {
           />
           <label
             htmlFor="receipt"
-            className="btn btn-secondary w-full cursor-pointer overflow-hidden"
+            className="btn btn-secondary min-h-[44px] w-full cursor-pointer overflow-hidden truncate"
           >
-            {receipt ? receipt.name : t('subscribe.receipt')}
+            <span className="truncate">{receipt ? receipt.name : t('subscribe.receipt')}</span>
           </label>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             {t('subscribe.receiptHint')}
@@ -302,7 +302,7 @@ export function SubscribePage() {
           <p className="field-error">{(mutation.error as Error).message}</p>
         )}
 
-        <button type="submit" className="btn btn-primary w-full" disabled={mutation.isPending}>
+        <button type="submit" className="btn btn-primary min-h-[44px] w-full" disabled={mutation.isPending}>
           {mutation.isPending ? t('common.loading') : t('subscribe.submit')}
         </button>
       </form>

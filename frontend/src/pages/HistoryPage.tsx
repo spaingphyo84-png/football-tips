@@ -29,7 +29,7 @@ export function HistoryPage() {
   );
 
   return (
-    <div className="container-page space-y-10">
+    <div className="container-page space-y-8 sm:space-y-10">
       <header className="space-y-2">
         <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">
           {t('history.title')}
@@ -58,7 +58,7 @@ export function HistoryPage() {
           </p>
         ) : (
           <div className="card overflow-x-auto">
-            <table className="min-w-full text-sm">
+            <table className="min-w-[640px] w-full text-sm">
               <thead className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400">
                 <tr>
                   <th className="px-4 py-3 font-semibold">{t('history.league')}</th>
@@ -103,7 +103,7 @@ export function HistoryPage() {
           </p>
         ) : (
           <div className="card overflow-x-auto">
-            <table className="min-w-full text-sm">
+            <table className="min-w-[860px] w-full text-sm">
               <thead className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400">
                 <tr>
                   <th className="px-4 py-3 font-semibold">{t('history.date')}</th>

@@ -28,10 +28,10 @@ export function Layout() {
   const year = new Date().getFullYear();
 
   return (
-    <div className="flex min-h-screen flex-col">
+    <div className="flex min-h-screen flex-col overflow-x-hidden">
       <Navbar />
       <VipExpiryBanner />
-      <main className="flex-1 py-8">
+      <main className="flex-1 overflow-x-hidden py-6 sm:py-8">
         <Outlet />
       </main>
       <footer className="border-t border-slate-200 bg-white/60 py-8 dark:border-slate-800 dark:bg-slate-950/60">

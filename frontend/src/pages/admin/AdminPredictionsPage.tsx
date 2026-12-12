@@ -440,7 +440,7 @@ export function AdminPredictionsPage() {
           </p>
         ) : (
           <div className="card overflow-x-auto">
-            <table className="min-w-full text-sm">
+            <table className="min-w-[980px] w-full text-sm">
               <thead className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400">
                 <tr>
                   <th className="px-4 py-3 font-semibold">Match</th>

@@ -28,32 +28,34 @@ export function PredictionCard({
   const locked = prediction.locked;
   const hasResult = 'resultStatus' in prediction;
   const isFree = 'isFree' in prediction ? prediction.isFree : false;
-  const isBanker = 'isBanker' in prediction && prediction.isBanker === true;
+  const isBanker = !isFree && 'isBanker' in prediction && prediction.isBanker === true;
+  const isSuperBanker = !isFree && 'isSuperBanker' in prediction && prediction.isSuperBanker === true;
   const side = pickSide(prediction);
 
   return (
     <article
-      className={`card flex flex-col gap-4 p-5 transition hover:-translate-y-0.5 hover:shadow-lg ${
-        isBanker ? 'banker-card' : ''
+      className={`card flex min-w-0 flex-col gap-4 p-4 transition hover:-translate-y-0.5 hover:shadow-lg sm:p-5 ${
+        isBanker || isSuperBanker ? 'banker-card' : ''
       }`}
     >
-      {(isBanker || ('isSuperBanker' in prediction && prediction.isSuperBanker)) && (
+      {(isBanker || isSuperBanker) && (
         <div className="banker-badge">
           <span aria-hidden>🔥</span>
-          {'isSuperBanker' in prediction && prediction.isSuperBanker ? t('prediction.superBanker') : t('prediction.banker')}
+          {isSuperBanker ? t('prediction.superBanker') : t('prediction.banker')}
         </div>
       )}
       <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
-            <span className="rounded-md bg-slate-100 px-2 py-0.5 dark:bg-slate-800">
+            <span className="max-w-full truncate rounded-md bg-slate-100 px-2 py-0.5 dark:bg-slate-800">
               {match.league}
             </span>
-            <span>{formatDate(match.kickoff)}</span>
+            <span className="whitespace-nowrap">{formatDate(match.kickoff)}</span>
           </div>
-          <h3 className="mt-2 truncate text-lg font-bold tracking-tight">
-            {match.homeTeam} <span className="font-normal text-slate-400">vs</span>{' '}
-            {match.awayTeam}
+          <h3 className="mt-2 text-base font-bold leading-snug tracking-tight sm:text-lg">
+            <span className="break-words">{match.homeTeam}</span>{' '}
+            <span className="font-normal text-slate-400">vs</span>{' '}
+            <span className="break-words">{match.awayTeam}</span>
           </h3>
         </div>
         <span

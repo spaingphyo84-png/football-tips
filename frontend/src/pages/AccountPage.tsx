@@ -66,13 +66,13 @@ export function AccountPage() {
               <p className="text-sm text-slate-600 dark:text-slate-300">
                 {t('account.noSubscription')}
               </p>
-              <Link to="/subscribe" className="btn btn-primary">
+              <Link to="/subscribe" className="btn btn-primary min-h-[44px] w-full sm:w-auto">
                 {t('account.becomeVip')}
               </Link>
             </div>
           )}
           {user?.vipActive && (
-            <Link to="/subscribe" className="btn btn-secondary">
+            <Link to="/subscribe" className="btn btn-secondary min-h-[44px] w-full sm:w-auto">
               {t('account.renewVip')}
             </Link>
           )}
@@ -97,7 +97,7 @@ export function AccountPage() {
           </p>
         ) : (
           <div className="card overflow-x-auto">
-            <table className="min-w-full text-sm">
+            <table className="min-w-[760px] w-full text-sm">
               <thead className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400">
                 <tr>
                   <th className="px-4 py-3 font-semibold">{t('payment.plan')}</th>

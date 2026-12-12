@@ -8,7 +8,11 @@
     scroll-behavior: smooth;
   }
   body {
-    @apply bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100;
+    @apply overflow-x-hidden bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100;
+  }
+  img, video {
+    max-width: 100%;
+    height: auto;
   }
   ::selection {
     @apply bg-brand-200 text-brand-900;

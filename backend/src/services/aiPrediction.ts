@@ -76,7 +76,7 @@ Return ONLY a JSON object with keys:
   "tip" short English pick label naming the real side/market (e.g. "Under 2.5", "Over 2.5", "Team A =0 (level)")
   "recommendedPick" short Burmese recommendation stating chosen side/market
   "predictedScore" most likely final score as "H - A"
-  "confidence" integer 0-100
+  "confidence" integer. MUST be 65-74 for normal picks, or 80-92 ONLY for very strong/high-certainty picks. NEVER use 75-79. NEVER exceed 92.
   "analysis" CONCISE Burmese summary, MAX 2 sentences and MAX 250 characters total. Mention key form/goal-average reason and the odds/value reason.
 Return valid JSON only. No markdown fences. Never write long analysis.`;
 
@@ -114,8 +114,12 @@ function buildUserPrompt(
 
 function clampConfidence(value: unknown): number {
   const n = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(n)) return 60;
-  return Math.max(0, Math.min(100, Math.round(n)));
+  if (!Number.isFinite(n)) return 68;
+  // Hard-cap at 92. Values 75-79 are ambiguous; snap down to 74 (free-tier max)
+  // so nothing accidentally lands in the forbidden 75-79 gap.
+  const rounded = Math.round(n);
+  if (rounded >= 75 && rounded < 80) return 74;
+  return Math.max(0, Math.min(92, rounded));
 }
 
 function normalizeScore(value: unknown): string {
