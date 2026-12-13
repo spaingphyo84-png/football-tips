@@ -180,7 +180,8 @@ const en: Record<string, string> = {
   'subscribe.day': 'day',
   'subscribe.days': 'days',
   'subscribe.discountBadge': '🔥 50% OFF အထူးလျှော့ဈေး',
-  'subscribe.perDayNote': 'တစ်ရက်လျှင် ၂,၅၀၀ ကျပ်နှုန်းသာ ကျသင့်ပါသည်',
+  'subscribe.bestValue': 'လူကြိုက်အများဆုံး (BEST VALUE)',
+  'subscribe.perDayNote': 'တစ်ရက်လျှင် {price} ကျပ်နှုန်းသာ ကျသင့်ပါသည်',
   'subscribe.renew': 'Renew / extend',
   'subscribe.viewStatus': 'View payment status',
 
@@ -619,7 +620,8 @@ const my: Record<string, string> = {
   'subscribe.day': 'ရက်',
   'subscribe.days': 'ရက်',
   'subscribe.discountBadge': '🔥 50% OFF အထူးလျှော့ဈေး',
-  'subscribe.perDayNote': 'တစ်ရက်လျှင် ၂,၅၀၀ ကျပ်နှုန်းသာ ကျသင့်ပါသည်',
+  'subscribe.bestValue': 'လူကြိုက်အများဆုံး (BEST VALUE)',
+  'subscribe.perDayNote': 'တစ်ရက်လျှင် {price} ကျပ်နှုန်းသာ ကျသင့်ပါသည်',
   'subscribe.renew': 'သက်တမ်းတိုး / ထပ်ဝယ်',
   'subscribe.viewStatus': 'ငွေပေးချေမှု အခြေအနေ ကြည့်ရန်',
 

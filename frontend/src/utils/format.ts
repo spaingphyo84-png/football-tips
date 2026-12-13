@@ -34,6 +34,15 @@ export function formatMMK(amount: number): string {
   return amount.toLocaleString('en-US');
 }
 
+const BURMESE_DIGITS = ['၀', '၁', '၂', '၃', '၄', '၅', '၆', '၇', '၈', '၉'];
+
+/** Format an integer with comma separators using Myanmar digits. */
+export function formatBurmeseNumber(amount: number): string {
+  return Math.round(amount)
+    .toLocaleString('en-US')
+    .replace(/[0-9]/g, (digit) => BURMESE_DIGITS[Number(digit)]);
+}
+
 /** Backend winRate/roi values are fractions (0.5 => 50%). */
 export function formatPercent(fraction: number): string {
   return `${(fraction * 100).toFixed(1)}%`;

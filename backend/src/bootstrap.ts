@@ -13,16 +13,16 @@ const PLANS = [
   {
     name: '7-Day VIP Pass',
     durationDays: 7,
-    originalPrice: 35000,
-    salePrice: 17500,
-    priceMMK: 17500,
+    originalPrice: 30000,
+    salePrice: 15000,
+    priceMMK: 15000,
   },
   {
     name: '30-Day VIP Pass',
     durationDays: 30,
-    originalPrice: 150000,
-    salePrice: 75000,
-    priceMMK: 75000,
+    originalPrice: 116000,
+    salePrice: 58000,
+    priceMMK: 58000,
   },
 ];
 

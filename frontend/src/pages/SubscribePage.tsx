@@ -8,7 +8,7 @@ import { CheckIcon } from '../components/icons';
 import { ErrorState, Spinner } from '../components/Spinner';
 import { useAuth } from '../contexts/AuthContext';
 import { useI18n } from '../contexts/I18nContext';
-import { formatMMK } from '../utils/format';
+import { formatBurmeseNumber, formatMMK } from '../utils/format';
 
 interface PlansResponse {
   plans: Plan[];
@@ -194,6 +194,7 @@ export function SubscribePage() {
             const isSelected = plan.id === selectedPlanId;
             const salePrice = planSalePrice(plan);
             const hasDiscount = plan.originalPrice > salePrice;
+            const perDayPrice = Math.round(salePrice / Math.max(1, plan.durationDays));
             return (
               <button
                 key={plan.id}
@@ -213,6 +214,11 @@ export function SubscribePage() {
                     {hasDiscount && (
                       <span className="badge bg-gradient-to-r from-rose-500 to-orange-400 text-white shadow-sm">
                         {t('subscribe.discountBadge')}
+                      </span>
+                    )}
+                    {plan.durationDays === 7 && (
+                      <span className="badge bg-amber-100 text-amber-800 ring-1 ring-amber-300 dark:bg-amber-900/40 dark:text-amber-200 dark:ring-amber-700">
+                        {t('subscribe.bestValue')}
                       </span>
                     )}
                     {isSelected && (
@@ -237,7 +243,7 @@ export function SubscribePage() {
                   </p>
                 </div>
                 <p className="mt-1 text-sm font-semibold text-emerald-700 dark:text-emerald-300">
-                  {t('subscribe.perDayNote')}
+                  {t('subscribe.perDayNote', { price: formatBurmeseNumber(perDayPrice) })}
                 </p>
                 <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
                   {plan.durationDays}{' '}
