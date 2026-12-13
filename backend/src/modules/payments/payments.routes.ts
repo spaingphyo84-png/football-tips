@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { body, param } from 'express-validator';
+import { createHash } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { prisma } from '../../lib/prisma';
@@ -11,7 +12,18 @@ import { reviewPayment } from '../../services/paymentReview';
 
 export const paymentsRouter = Router();
 
+function receiptFileHash(filePath: string): string {
+  return createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
 
+function removeUploadedFile(file?: Express.Multer.File): void {
+  if (!file) return;
+  try {
+    fs.unlinkSync(file.path);
+  } catch {
+    // Best-effort cleanup; the DB decision has already been made.
+  }
+}
 
 // ---- User: submit a manual payment ----
 
@@ -27,6 +39,7 @@ paymentsRouter.post(
   async (req, res) => {
     const plan = await prisma.plan.findUnique({ where: { id: req.body.planId } });
     if (!plan || !plan.active) {
+      removeUploadedFile(req.file);
       res.status(404).json({ error: 'Plan not found' });
       return;
     }
@@ -35,28 +48,57 @@ paymentsRouter.post(
     // stale/manipulated amount. Old rows fall back to the legacy priceMMK.
     const salePrice = plan.salePrice > 0 ? plan.salePrice : plan.priceMMK;
     if (Number(req.body.amountMMK) !== salePrice) {
+      removeUploadedFile(req.file);
       res.status(400).json({ error: `Payment amount must be ${salePrice} MMK` });
       return;
     }
 
-    const payment = await prisma.payment.create({
-      data: {
-        userId: req.user!.id,
-        planId: plan.id,
-        amountMMK: salePrice,
-        method: req.body.method,
-        transactionRef: String(req.body.transactionRef).trim(),
-        receiptPath: req.file ? req.file.path : null,
-        status: 'PENDING',
-      },
-      include: {
-        plan: true,
-        user: { select: { id: true, email: true, role: true, vipExpiresAt: true } },
-      },
-    });
+    let receiptHash: string | null = null;
+    if (req.file) {
+      try {
+        receiptHash = receiptFileHash(req.file.path);
+      } catch {
+        removeUploadedFile(req.file);
+        res.status(500).json({ error: 'Could not read the uploaded receipt' });
+        return;
+      }
 
-    void notifyAdminNewPayment(payment);
-    res.status(201).json({ payment });
+      const reusedReceipt = await prisma.payment.findUnique({ where: { receiptHash } });
+      if (reusedReceipt) {
+        removeUploadedFile(req.file);
+        res.status(409).json({ error: 'This receipt image has already been submitted.' });
+        return;
+      }
+    }
+
+    try {
+      const payment = await prisma.payment.create({
+        data: {
+          userId: req.user!.id,
+          planId: plan.id,
+          amountMMK: salePrice,
+          method: req.body.method,
+          transactionRef: String(req.body.transactionRef).trim(),
+          receiptPath: req.file ? req.file.path : null,
+          receiptHash,
+          status: 'PENDING',
+        },
+        include: {
+          plan: true,
+          user: { select: { id: true, email: true, role: true, vipExpiresAt: true } },
+        },
+      });
+
+      void notifyAdminNewPayment(payment);
+      res.status(201).json({ payment });
+    } catch (err) {
+      removeUploadedFile(req.file);
+      if ((err as { code?: string }).code === 'P2002') {
+        res.status(409).json({ error: 'This receipt image has already been submitted.' });
+        return;
+      }
+      res.status(500).json({ error: 'Could not submit payment' });
+    }
   }
 );
 

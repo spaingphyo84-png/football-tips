@@ -66,6 +66,46 @@ describe('bulk match import (Groq)', () => {
     expect(requestBody.response_format).toEqual({ type: 'json_object' });
   });
 
+  it('merges overlapping extracted screenshots for the same Football Day fixture', async () => {
+    const stamp = Date.now();
+    const fetchMock = jest.fn();
+    fetchMock.mockResolvedValueOnce(
+      groqResponse({
+        matches: [
+          {
+            league: 'Overlap League',
+            homeTeam: `Overlap Home FC ${stamp}`,
+            awayTeam: `Overlap Away FC ${stamp}`,
+            kickoff: '2026-12-08T19:00:00Z',
+            bodyOdds: '1 -80',
+            goalOdds: null,
+            analysis: 'First screenshot.',
+          },
+          {
+            league: 'Overlap League',
+            homeTeam: `Overlap Home ${stamp}`,
+            awayTeam: `Overlap Away ${stamp}`,
+            kickoff: '2026-12-08T20:30:00Z',
+            bodyOdds: '1 -80',
+            goalOdds: null,
+            analysis: 'Overlapping screenshot.',
+          },
+        ],
+      })
+    );
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const admin = await adminToken();
+    const res = await request(app)
+      .post('/api/predictions/import/extract')
+      .set('Authorization', `Bearer ${admin}`)
+      .send({ text: 'overlapping screenshots' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.matches).toHaveLength(1);
+    expect(res.body.matches[0].homeTeam).toBe(`Overlap Home FC ${stamp}`);
+  });
+
   it('infers a missing league from the clubs and keeps the highlighted away favorite', async () => {
     const fetchMock = jest.fn();
     fetchMock.mockResolvedValueOnce(
@@ -303,6 +343,59 @@ describe('bulk match import (Groq)', () => {
     expect(res.body.predictions[0].bodyOddsRaw).toBe('1-80');
     expect(res.body.predictions[0].goalGoalLine).toBe(2);
     expect(res.body.predictions[0].goalTotalRaw).toBe('2+95');
+  });
+
+  it('updates an existing prediction when overlapping screenshots repeat a fixture', async () => {
+    const admin = await adminToken();
+    const stamp = Date.now();
+    const publish = (overrides: Record<string, unknown>) =>
+      request(app)
+        .post('/api/predictions/import/publish')
+        .set('Authorization', `Bearer ${admin}`)
+        .send({
+          items: [
+            {
+              league: `Dedupe League ${stamp}`,
+              homeTeam: `Dedupe Home FC ${stamp}`,
+              awayTeam: `Dedupe Away FC ${stamp}`,
+              kickoff: '2026-12-08T19:00:00Z',
+              tipType: 'HOME_WIN',
+              tip: 'Original tip',
+              confidence: 70,
+              analysis: 'Original analysis',
+              ...overrides,
+            },
+          ],
+        });
+
+    const first = await publish({});
+    expect(first.status).toBe(201);
+    expect(first.body.count).toBe(1);
+    const predictionId = first.body.predictions[0].id;
+
+    const second = await publish({
+      league: `Dedupe League Updated ${stamp}`,
+      homeTeam: `Dedupe Home ${stamp}`,
+      awayTeam: `Dedupe Away ${stamp}`,
+      kickoff: '2026-12-08T20:30:00Z',
+      tip: 'Updated tip',
+      analysis: 'Updated analysis',
+    });
+
+    expect(second.status).toBe(201);
+    expect(second.body.count).toBe(1);
+    expect(second.body.predictions[0].id).toBe(predictionId);
+    expect(second.body.predictions[0].tip).toBe('Updated tip');
+    expect(second.body.predictions[0].match.league).toBe(`Dedupe League Updated ${stamp}`);
+
+    const nextDay = await publish({
+      homeTeam: `Dedupe Home ${stamp}`,
+      awayTeam: `Dedupe Away ${stamp}`,
+      kickoff: '2026-12-09T19:00:00Z',
+    });
+    expect(nextDay.status).toBe(201);
+    expect(nextDay.body.count).toBe(1);
+    expect(nextDay.body.predictions[0].id).not.toBe(predictionId);
   });
 
   it('splits a small batch by confidence and banks the highest-confidence pick', async () => {

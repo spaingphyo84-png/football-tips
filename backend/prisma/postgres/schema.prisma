@@ -49,6 +49,8 @@ model Payment {
   method          String
   transactionRef  String
   receiptPath     String?
+  // SHA-256 of the uploaded receipt image, used to reject reused receipts.
+  receiptHash     String?   @unique
   // "PENDING" | "APPROVED" | "REJECTED"
   status          String    @default("PENDING")
   reviewedById    String?

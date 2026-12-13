@@ -10,6 +10,7 @@ import { extractMatchesFromImport, ExtractedMatch } from '../../services/matchEx
 import { extractResultsFromImport } from '../../services/resultExtraction';
 import { settleExtractedResults } from '../../services/resultSettlement';
 import { planConfidenceTiers, refreshBankerFlag } from '../../services/banker';
+import { normalizeTeamName } from '../../utils/teamMatch';
 import { uploadImportImage } from '../../middleware/upload';
 import { ApiError } from '../../middleware/error';
 import {
@@ -282,43 +283,104 @@ function shapeConfidenceForTier(confidence: number, tier: 'FREE' | 'VIP'): numbe
   return Math.max(FREE_CONFIDENCE_MIN, Math.min(FREE_CONFIDENCE_MAX, safe));
 }
 
+function footballDayMatchKey(homeTeam: string, awayTeam: string, kickoff: Date | string): string {
+  const date = kickoff instanceof Date ? kickoff : new Date(kickoff);
+  const dayKey = Number.isNaN(date.getTime()) ? String(kickoff) : footballDayStart(date).toISOString();
+  return `${normalizeTeamName(homeTeam)}|${normalizeTeamName(awayTeam)}|${dayKey}`;
+}
+
 async function createPreparedBatch(
   items: PreparedImportItem[],
   options: { autoGate?: boolean; skipBelowConfidence?: number } = {}
 ): Promise<any[]> {
   const autoGate = options.autoGate !== false;
   return prisma.$transaction(async (tx) => {
-    const created: any[] = [];
+    const saved = new Map<string, any>();
 
     for (const item of items) {
       const isSkipped =
         options.skipBelowConfidence != null &&
         item.prediction.confidence < options.skipBelowConfidence;
 
-      let match = await tx.match.findFirst({
-        where: {
-          league: item.match.league,
-          homeTeam: item.match.homeTeam,
-          awayTeam: item.match.awayTeam,
-          kickoff: item.match.kickoff,
-        },
+      // 555Mix screenshots often overlap. Treat the same normalized teams on the
+      // same 12:00 PM MMT Football Day as one fixture, regardless of small
+      // kickoff/name differences, then refresh its prediction instead of creating
+      // a duplicate card.
+      const dayStart = footballDayStart(item.match.kickoff);
+      const dayEnd = footballDayEnd(item.match.kickoff);
+      const dayMatches = await tx.match.findMany({
+        where: { kickoff: { gte: dayStart, lte: dayEnd } },
       });
-      if (!match) match = await tx.match.create({ data: item.match });
+      const matchKey = footballDayMatchKey(
+        item.match.homeTeam,
+        item.match.awayTeam,
+        item.match.kickoff
+      );
+      let match = dayMatches.find(
+        (candidate) =>
+          footballDayMatchKey(candidate.homeTeam, candidate.awayTeam, candidate.kickoff) ===
+          matchKey
+      );
+
+      if (!match) {
+        match = await tx.match.create({ data: item.match });
+      } else if (
+        match.league !== item.match.league ||
+        match.homeTeam !== item.match.homeTeam ||
+        match.awayTeam !== item.match.awayTeam ||
+        match.kickoff.getTime() !== item.match.kickoff.getTime()
+      ) {
+        match = await tx.match.update({
+          where: { id: match.id },
+          data: {
+            league: item.match.league,
+            homeTeam: item.match.homeTeam,
+            awayTeam: item.match.awayTeam,
+            kickoff: item.match.kickoff,
+          },
+        });
+      }
+
+      const existingPrediction = await tx.prediction.findFirst({
+        where: { matchId: match.id },
+        orderBy: { publishedAt: 'desc' },
+        include: { match: true },
+      });
 
       // Free/VIP slots are assigned by confidence after the batch is created.
       // Default to FREE so any unexpected failure never leaks VIP picks publicly.
-      const prediction = await tx.prediction.create({
-        data: {
-          ...item.prediction,
-          isFree: autoGate ? true : item.prediction.isFree,
-          isSkipped,
-          matchId: match.id,
-        },
-        include: { match: true },
-      });
-      created.push(prediction);
+      let prediction: any;
+      if (existingPrediction) {
+        // Never rewrite a settled record from a re-uploaded screenshot. It still
+        // counts as a duplicate (no new card), but its historical result stands.
+        prediction =
+          existingPrediction.resultStatus === 'PENDING'
+            ? await tx.prediction.update({
+                where: { id: existingPrediction.id },
+                data: {
+                  ...item.prediction,
+                  isFree: autoGate ? true : item.prediction.isFree,
+                  isSkipped,
+                  matchId: match.id,
+                },
+                include: { match: true },
+              })
+            : { ...existingPrediction, match };
+      } else {
+        prediction = await tx.prediction.create({
+          data: {
+            ...item.prediction,
+            isFree: autoGate ? true : item.prediction.isFree,
+            isSkipped,
+            matchId: match.id,
+          },
+          include: { match: true },
+        });
+      }
+      saved.set(prediction.id, prediction);
     }
 
+    const created = [...saved.values()];
     if (autoGate) {
       // Skipped (risky) picks stay unpublished and must not consume a slot.
       const published = created.filter((prediction) => !prediction.isSkipped);
@@ -641,10 +703,11 @@ predictionsRouter.post(
         }
       }
 
-      // Deduplicate in case screenshots overlap.
+      // Deduplicate in case screenshots overlap. Use normalized teams plus the
+      // 12:00 PM MMT Football Day so minor name/kickoff differences still merge.
       const seen = new Set<string>();
       const deduped = allMatches.filter((m) => {
-        const key = `${m.league}|${m.homeTeam}|${m.awayTeam}|${m.kickoff}`.toLowerCase();
+        const key = footballDayMatchKey(m.homeTeam, m.awayTeam, m.kickoff);
         if (seen.has(key)) return false;
         seen.add(key);
         return true;

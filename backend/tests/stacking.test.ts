@@ -7,7 +7,12 @@ import {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-async function submitPayment(token: string, planId: string, amountMMK: number) {
+async function submitPayment(
+  token: string,
+  planId: string,
+  amountMMK: number,
+  receipt = Buffer.from(`fake-receipt-image-${Date.now()}-${Math.random()}`)
+) {
   return request(app)
     .post('/api/payments')
     .set('Authorization', `Bearer ${token}`)
@@ -15,7 +20,7 @@ async function submitPayment(token: string, planId: string, amountMMK: number) {
     .field('method', 'KBZPAY')
     .field('transactionRef', `TX-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
     .field('amountMMK', String(amountMMK))
-    .attach('receipt', Buffer.from('fake-receipt-image'), {
+    .attach('receipt', receipt, {
       filename: 'receipt.png',
       contentType: 'image/png',
     });
@@ -41,6 +46,30 @@ describe('Manual payment approval & stacking renewals', () => {
     expect(res.body.payment.status).toBe('PENDING');
     expect(res.body.payment.transactionRef).toContain('TX-');
     expect(res.body.payment.receiptPath).toBeTruthy();
+  });
+
+  it('rejects a receipt image that has already been submitted', async () => {
+    const firstUser = await registerUser();
+    const secondUser = await registerUser();
+    const receipt = Buffer.from(`duplicate-receipt-${Date.now()}`);
+
+    const first = await submitPayment(
+      firstUser.token,
+      weeklyPlan.id,
+      weeklyPlan.priceMMK,
+      receipt
+    );
+    expect(first.status).toBe(201);
+    expect(first.body.payment.receiptHash).toMatch(/^[a-f0-9]{64}$/);
+
+    const duplicate = await submitPayment(
+      secondUser.token,
+      weeklyPlan.id,
+      weeklyPlan.priceMMK,
+      receipt
+    );
+    expect(duplicate.status).toBe(409);
+    expect(duplicate.body.error).toContain('already been submitted');
   });
 
   it('rejects invalid payment methods', async () => {
