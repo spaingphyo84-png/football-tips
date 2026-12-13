@@ -50,14 +50,16 @@ export function HomePage() {
       predictionsQuery.data?.cycleEnd
     ) ||
     currentFootballDayWindowLabel();
-  const bankerFirst = (a: Prediction, b: Prediction) =>
-    Number(b.isBanker) - Number(a.isBanker);
+  const byConfidenceThenBanker = (a: Prediction, b: Prediction) =>
+    (b.confidence ?? 0) - (a.confidence ?? 0) ||
+    Number(b.isBanker) - Number(a.isBanker) ||
+    new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime();
   const freePicks = allPredictions
     .filter((prediction) => prediction.isFree)
-    .sort(bankerFirst);
+    .sort(byConfidenceThenBanker);
   const vipPicks = allPredictions
     .filter((prediction) => !prediction.isFree)
-    .sort(bankerFirst);
+    .sort(byConfidenceThenBanker);
 
   const vipStats = statsQuery.data?.vip;
   const vipStreak = statsQuery.data?.vipStreak;

@@ -33,7 +33,7 @@ export function AdminLayout() {
 
       {showQuickUpload && <QuickImportUpload />}
 
-      <nav className="flex gap-1 overflow-x-auto pb-1">
+      <nav className="flex flex-wrap gap-1 pb-1">
         {tabs.map((tab) => (
           <NavLink key={tab.to} to={tab.to} end={tab.end} className={tabClass}>
             {t(tab.key)}

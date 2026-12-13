@@ -28,6 +28,8 @@ export interface Plan {
   name: string;
   durationDays: number;
   priceMMK: number;
+  originalPrice: number;
+  salePrice: number;
   active: boolean;
   createdAt?: string;
 }

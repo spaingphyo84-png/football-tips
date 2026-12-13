@@ -27,12 +27,15 @@ model User {
 }
 
 model Plan {
-  id           String    @id @default(cuid())
-  name         String    @unique
-  durationDays Int
-  priceMMK     Int
-  active       Boolean   @default(true)
-  createdAt    DateTime  @default(now())
+  id            String    @id @default(cuid())
+  name          String    @unique
+  durationDays  Int
+  // Legacy sale-price alias kept for older API consumers/tests.
+  priceMMK      Int       @default(0)
+  originalPrice Int       @default(0)
+  salePrice     Int       @default(0)
+  active        Boolean   @default(true)
+  createdAt     DateTime  @default(now())
 
   payments Payment[]
 }

@@ -341,8 +341,8 @@ function BulkImportPanel() {
 
           <SourceNote meta={meta} />
 
-          <div className="card overflow-x-auto">
-            <table className="min-w-[1100px] text-sm">
+          <div className="card overflow-x-auto md:overflow-visible">
+            <table className="table-stack w-full text-sm">
               <thead className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400">
                 <tr>
                   <th className="px-3 py-3 font-semibold">
@@ -373,7 +373,7 @@ function BulkImportPanel() {
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {rows.map((row) => (
                   <tr key={row.id} className="align-top">
-                    <td className="px-3 py-2">
+                    <td data-label="Select" className="px-3 py-2">
                       <input
                         type="checkbox"
                         className="h-4 w-4"
@@ -381,28 +381,28 @@ function BulkImportPanel() {
                         onChange={(event) => updateRow(row.id, { selected: event.target.checked })}
                       />
                     </td>
-                    <td className="px-3 py-2">
+                    <td data-label="League" className="px-3 py-2">
                       <input
                         className="input min-w-[9rem] py-1 text-xs"
                         value={row.league}
                         onChange={(event) => updateRow(row.id, { league: event.target.value })}
                       />
                     </td>
-                    <td className="px-3 py-2">
+                    <td data-label="Home" className="px-3 py-2">
                       <input
                         className="input min-w-[8rem] py-1 text-xs"
                         value={row.homeTeam}
                         onChange={(event) => updateRow(row.id, { homeTeam: event.target.value })}
                       />
                     </td>
-                    <td className="px-3 py-2">
+                    <td data-label="Away" className="px-3 py-2">
                       <input
                         className="input min-w-[8rem] py-1 text-xs"
                         value={row.awayTeam}
                         onChange={(event) => updateRow(row.id, { awayTeam: event.target.value })}
                       />
                     </td>
-                    <td className="px-3 py-2">
+                    <td data-label="Kickoff" className="px-3 py-2">
                       <input
                         type="datetime-local"
                         className="input min-w-[11rem] py-1 text-xs"
@@ -410,7 +410,7 @@ function BulkImportPanel() {
                         onChange={(event) => updateRow(row.id, { kickoff: event.target.value })}
                       />
                     </td>
-                    <td className="px-3 py-2">
+                    <td data-label={t('import.fixtures.body')} className="px-3 py-2">
                       <div className="flex gap-1">
                         <input
                           className="input w-20 py-1 text-xs"
@@ -435,7 +435,7 @@ function BulkImportPanel() {
                         </select>
                       </div>
                     </td>
-                    <td className="px-3 py-2">
+                    <td data-label={t('import.fixtures.goal')} className="px-3 py-2">
                       <div className="flex gap-1">
                         <input
                           className="input w-20 py-1 text-xs"
@@ -460,7 +460,7 @@ function BulkImportPanel() {
                         </select>
                       </div>
                     </td>
-                    <td className="px-3 py-2">
+                    <td data-label="Tip type" className="px-3 py-2">
                       <select
                         className="input min-w-[8rem] py-1 text-xs"
                         value={row.tipType}
@@ -475,14 +475,14 @@ function BulkImportPanel() {
                         ))}
                       </select>
                     </td>
-                    <td className="px-3 py-2">
+                    <td data-label="Tip" className="px-3 py-2">
                       <input
                         className="input min-w-[8rem] py-1 text-xs"
                         value={row.tip}
                         onChange={(event) => updateRow(row.id, { tip: event.target.value })}
                       />
                     </td>
-                    <td className="px-3 py-2">
+                    <td data-label="Score" className="px-3 py-2">
                       <input
                         className="input w-20 py-1 text-xs"
                         placeholder="2 - 1"
@@ -492,7 +492,7 @@ function BulkImportPanel() {
                         }
                       />
                     </td>
-                    <td className="px-3 py-2">
+                    <td data-label="Conf." className="px-3 py-2">
                       <input
                         type="number"
                         min={0}
@@ -504,7 +504,7 @@ function BulkImportPanel() {
                         }
                       />
                     </td>
-                    <td className="px-3 py-2">
+                    <td data-label="Analysis" className="px-3 py-2">
                       <textarea
                         rows={2}
                         className="input min-w-[14rem] py-1 text-xs"
@@ -691,8 +691,8 @@ function FixturesPanel() {
 
           <SourceNote meta={meta} />
 
-          <div className="card overflow-x-auto">
-            <table className="min-w-[760px] text-sm">
+          <div className="card overflow-x-auto md:overflow-visible">
+            <table className="table-stack w-full text-sm">
               <thead className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400">
                 <tr>
                   <th className="px-4 py-3 font-semibold">
@@ -719,7 +719,7 @@ function FixturesPanel() {
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {fixtures.map((fixture) => (
                   <tr key={fixture.id}>
-                    <td className="px-4 py-3">
+                    <td data-label="Select" className="px-4 py-3">
                       <input
                         type="checkbox"
                         className="h-4 w-4"
@@ -729,7 +729,7 @@ function FixturesPanel() {
                         }
                       />
                     </td>
-                    <td className="px-4 py-3">
+                    <td data-label={t('import.fixtures.match')} className="px-4 py-3">
                       <p className="font-medium">
                         {fixture.homeTeam} vs {fixture.awayTeam}
                       </p>
@@ -737,10 +737,10 @@ function FixturesPanel() {
                         {fixture.league}
                       </p>
                     </td>
-                    <td className="whitespace-nowrap px-4 py-3 text-slate-500 dark:text-slate-400">
+                    <td data-label={t('import.fixtures.kickoff')} className="whitespace-nowrap px-4 py-3 text-slate-500 dark:text-slate-400">
                       {formatDate(fixture.kickoff)}
                     </td>
-                    <td className="px-4 py-3">
+                    <td data-label={t('import.fixtures.body')} className="px-4 py-3">
                       <input
                         className="input w-24 py-1 text-xs"
                         placeholder="1 -80"
@@ -750,7 +750,7 @@ function FixturesPanel() {
                         }
                       />
                     </td>
-                    <td className="px-4 py-3">
+                    <td data-label={t('import.fixtures.goal')} className="px-4 py-3">
                       <input
                         className="input w-24 py-1 text-xs"
                         placeholder="2 +95"

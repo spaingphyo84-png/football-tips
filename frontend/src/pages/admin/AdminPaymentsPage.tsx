@@ -149,8 +149,8 @@ export function AdminPaymentsPage() {
           {t('admin.payments.empty')}
         </p>
       ) : (
-        <div className="card overflow-x-auto">
-          <table className="min-w-[980px] w-full text-sm">
+        <div className="card overflow-x-auto md:overflow-visible">
+          <table className="table-stack w-full text-sm">
             <thead className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400">
               <tr>
                 <th className="px-4 py-3 font-semibold">{t('admin.payments.user')}</th>
@@ -167,23 +167,23 @@ export function AdminPaymentsPage() {
                 const url = receiptUrl(payment.id, payment.receiptPath);
                 return (
                   <tr key={payment.id} className="align-top">
-                    <td className="px-4 py-3">
+                    <td data-label={t('admin.payments.user')} className="px-4 py-3">
                       <p className="font-medium">{payment.user?.email ?? payment.userId}</p>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
                         {formatDate(payment.createdAt)}
                       </p>
                     </td>
-                    <td className="whitespace-nowrap px-4 py-3">{payment.plan.name}</td>
-                    <td className="whitespace-nowrap px-4 py-3">
+                    <td data-label={t('payment.plan')} className="whitespace-nowrap px-4 py-3">{payment.plan.name}</td>
+                    <td data-label={t('payment.amount')} className="whitespace-nowrap px-4 py-3">
                       {formatMMK(payment.amountMMK)} {t('subscribe.mmk')}
                       <p className="text-xs text-slate-500 dark:text-slate-400">
                         {t(`payment.method.${payment.method}`)}
                       </p>
                     </td>
-                    <td className="whitespace-nowrap px-4 py-3 text-slate-500 dark:text-slate-400">
+                    <td data-label={t('payment.txnRef')} className="whitespace-nowrap px-4 py-3 text-slate-500 dark:text-slate-400">
                       {payment.transactionRef}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-3">
+                    <td data-label={t('common.status')} className="whitespace-nowrap px-4 py-3">
                       <PaymentBadge status={payment.status} />
                       {payment.status === 'REJECTED' && payment.rejectionReason && (
                         <p className="mt-1 max-w-[10rem] text-xs text-rose-600 dark:text-rose-400">
@@ -191,7 +191,7 @@ export function AdminPaymentsPage() {
                         </p>
                       )}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-3">
+                    <td data-label={t('payment.receipt')} className="whitespace-nowrap px-4 py-3">
                       {url ? (
                         <a
                           href={url}
@@ -205,7 +205,7 @@ export function AdminPaymentsPage() {
                         '—'
                       )}
                     </td>
-                    <td className="px-4 py-3">
+                    <td data-label={t('common.actions')} className="px-4 py-3">
                       {payment.status === 'PENDING' ? (
                         <>
                           <div className="flex flex-wrap gap-1">

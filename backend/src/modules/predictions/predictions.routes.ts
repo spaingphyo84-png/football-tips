@@ -9,7 +9,7 @@ import { generatePredictionDraft } from '../../services/aiPrediction';
 import { extractMatchesFromImport, ExtractedMatch } from '../../services/matchExtraction';
 import { extractResultsFromImport } from '../../services/resultExtraction';
 import { settleExtractedResults } from '../../services/resultSettlement';
-import { refreshBankerFlag } from '../../services/banker';
+import { planConfidenceTiers, refreshBankerFlag } from '../../services/banker';
 import { uploadImportImage } from '../../middleware/upload';
 import { ApiError } from '../../middleware/error';
 import {
@@ -235,8 +235,9 @@ function preparePublishItem(raw: any, index: number): PreparedImportItem {
     throw importError(`${label}: confidence must be a number`);
   }
   const isFree = raw?.isFree === true || raw?.isFree === 'true';
-  // Enforce strict tier ranges: FREE must be <75 (65-74), VIP 80-92.
-  const confidence = shapeConfidenceForTier(confidenceNumber, isFree ? 'FREE' : 'VIP');
+  // Keep the raw AI confidence for ranking; tier ranges are enforced only after
+  // the whole batch has been sorted by confidence (see createPreparedBatch).
+  const confidence = Math.max(0, Math.min(100, Math.round(confidenceNumber)));
 
   const { fields, error } = normalizeOddsPayload(raw ?? {}, false);
   if (error) throw importError(`${label}: ${error}`);
@@ -274,37 +275,11 @@ const FREE_CONFIDENCE_MAX = 74;
 const VIP_CONFIDENCE_MIN = 80;
 const VIP_CONFIDENCE_MAX = 92;
 
-function spreadConfidence(index: number, total: number, min: number, max: number): number {
-  if (total <= 1) return max;
-  const t = index / (total - 1); // 0 = top pick, 1 = last
-  const raw = max - t * (max - min);
-  // keep a natural-looking integer and avoid .0 awkwardness
-  return Math.max(min, Math.min(max, Math.round(raw)));
-}
-
 function shapeConfidenceForTier(confidence: number, tier: 'FREE' | 'VIP'): number {
   const safe = Number.isFinite(confidence) ? Math.round(confidence) : tier === 'VIP' ? 84 : 70;
   if (tier === 'VIP') return Math.max(VIP_CONFIDENCE_MIN, Math.min(VIP_CONFIDENCE_MAX, safe));
   // FREE must always be below 75.
   return Math.max(FREE_CONFIDENCE_MIN, Math.min(FREE_CONFIDENCE_MAX, safe));
-}
-
-/**
- * Smart Free/VIP split for a published batch:
- * - Top 2-3 highest-confidence picks become VIP (the "banker" tier, 80-92%)
- * - All remaining picks become FREE (65-74%) so public users still get value
- * - At least 1 free pick is kept whenever there are 2+ matches
- * This makes VIP the premium high-confidence layer while keeping the feed active.
- */
-function vipPickCountFor(total: number): number {
-  if (total <= 1) return 0;
-  const desired = total >= 6 ? 3 : 2;
-  return Math.max(1, Math.min(desired, total - 1));
-}
-
-function freePickCountFor(total: number): number {
-  if (total <= 1) return total;
-  return Math.max(1, total - vipPickCountFor(total));
 }
 
 async function createPreparedBatch(
@@ -347,56 +322,24 @@ async function createPreparedBatch(
     if (autoGate) {
       // Skipped (risky) picks stay unpublished and must not consume a slot.
       const published = created.filter((prediction) => !prediction.isSkipped);
-      const ranked = published
-        .map((prediction, index) => ({ prediction, index }))
-        .sort(
-          (a, b) =>
-            b.prediction.confidence - a.prediction.confidence || a.index - b.index
-        )
-        .map(({ prediction }) => prediction);
-      const vipCount = vipPickCountFor(published.length);
-      const vipRanked = ranked.slice(0, vipCount);
-      const freeRanked = ranked.slice(vipCount);
-      const vipIds = new Set(vipRanked.map((prediction) => prediction.id));
-
-      // Enforce strict tier confidence ranges: FREE 65-74, VIP 80-92.
-      for (let i = 0; i < vipRanked.length; i += 1) {
-        const prediction = vipRanked[i];
-        const confidence = spreadConfidence(i, vipRanked.length, VIP_CONFIDENCE_MIN, VIP_CONFIDENCE_MAX);
-        await tx.prediction.update({
-          where: { id: prediction.id },
-          data: { isFree: false, confidence },
-        });
-        prediction.isFree = false;
-        prediction.confidence = confidence;
-      }
-      for (let i = 0; i < freeRanked.length; i += 1) {
-        const prediction = freeRanked[i];
-        const confidence = spreadConfidence(i, freeRanked.length, FREE_CONFIDENCE_MIN, FREE_CONFIDENCE_MAX);
-        await tx.prediction.update({
-          where: { id: prediction.id },
-          data: { isFree: true, confidence },
-        });
-        prediction.isFree = true;
-        prediction.confidence = confidence;
-      }
-
-      // Mark top 1-2 VIP high-confidence picks as Super Bankers (88-92% tier).
-      const superIds = new Set(
-        [...vipRanked]
-          .sort((a, b) => b.confidence - a.confidence || String(a.id).localeCompare(String(b.id)))
-          .slice(0, Math.min(2, vipRanked.length))
-          .filter((p) => p.confidence >= 88)
-          .map((p) => p.id)
+      const assignments = planConfidenceTiers(
+        published.map((prediction) => ({
+          id: prediction.id,
+          confidence: prediction.confidence,
+          publishedAt: prediction.publishedAt,
+        }))
       );
-      // If no 88%+ (small batch), still mark the top VIP as super banker.
-      if (superIds.size === 0 && vipRanked.length > 0) {
-        superIds.add(vipRanked[0].id);
-      }
-      for (const prediction of published) {
-        const isSuperBanker = !prediction.isFree && superIds.has(prediction.id);
-        await tx.prediction.update({ where: { id: prediction.id }, data: { isSuperBanker } });
-        prediction.isSuperBanker = isSuperBanker;
+      const byId = new Map(created.map((prediction) => [prediction.id, prediction]));
+      for (const assignment of assignments) {
+        await tx.prediction.update({
+          where: { id: assignment.id },
+          data: { isFree: assignment.isFree, confidence: assignment.confidence },
+        });
+        const prediction = byId.get(assignment.id);
+        if (prediction) {
+          prediction.isFree = assignment.isFree;
+          prediction.confidence = assignment.confidence;
+        }
       }
     }
 
@@ -455,7 +398,9 @@ predictionsRouter.get('/', optionalAuth, async (req, res) => {
       ? {}
       : { isSkipped: false, match: { archivedAt: null } },
     include: { match: true },
-    orderBy: { publishedAt: 'desc' },
+    // Confidence always wins: the daily banker must appear first, ahead of any
+    // lower-confidence pick regardless of when it was published.
+    orderBy: [{ confidence: 'desc' }, { publishedAt: 'desc' }],
   });
   const now = new Date();
   const serialized = predictions.map((prediction) => serializePrediction(prediction, canViewFull));
@@ -751,6 +696,7 @@ predictionsRouter.post(
       );
       for (const prediction of created) {
         prediction.isBanker = prediction.id === bankerId;
+        prediction.isSuperBanker = prediction.id === bankerId;
       }
       void broadcastFreePicks(created);
       res.status(201).json({
@@ -876,6 +822,7 @@ predictionsRouter.post(
       const bankerId = await refreshBankerFlag(published.map((prediction) => prediction.id));
       for (const prediction of created) {
         prediction.isBanker = prediction.id === bankerId;
+        prediction.isSuperBanker = prediction.id === bankerId;
       }
 
       void broadcastFreePicks(published);
@@ -1018,6 +965,7 @@ predictionsRouter.post(
 
     const bankerId = await refreshBankerFlag();
     prediction.isBanker = prediction.id === bankerId;
+    prediction.isSuperBanker = prediction.id === bankerId;
     res.status(201).json({ prediction: serializePrediction(prediction, true) });
   }
 );
@@ -1091,6 +1039,7 @@ predictionsRouter.patch(
 
     const bankerId = await refreshBankerFlag();
     prediction.isBanker = prediction.id === bankerId;
+    prediction.isSuperBanker = prediction.id === bankerId;
     res.json({ prediction: serializePrediction(prediction, true) });
   }
 );

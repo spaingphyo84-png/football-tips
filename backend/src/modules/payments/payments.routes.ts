@@ -31,11 +31,19 @@ paymentsRouter.post(
       return;
     }
 
+    // Always charge the configured sale price, even if the client sends a
+    // stale/manipulated amount. Old rows fall back to the legacy priceMMK.
+    const salePrice = plan.salePrice > 0 ? plan.salePrice : plan.priceMMK;
+    if (Number(req.body.amountMMK) !== salePrice) {
+      res.status(400).json({ error: `Payment amount must be ${salePrice} MMK` });
+      return;
+    }
+
     const payment = await prisma.payment.create({
       data: {
         userId: req.user!.id,
         planId: plan.id,
-        amountMMK: Number(req.body.amountMMK),
+        amountMMK: salePrice,
         method: req.body.method,
         transactionRef: String(req.body.transactionRef).trim(),
         receiptPath: req.file ? req.file.path : null,

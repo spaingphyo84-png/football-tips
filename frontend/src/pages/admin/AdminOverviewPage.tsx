@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../../api/client';
-import type { Payment, PaymentAccounts, StatsResult, User } from '../../api/types';
+import type { Payment, PaymentAccounts, Plan, StatsResult, User } from '../../api/types';
 import { PaymentBadge } from '../../components/Badge';
 import { ErrorState, Spinner } from '../../components/Spinner';
 import { useI18n } from '../../contexts/I18nContext';
@@ -37,6 +37,133 @@ interface ResultCheckResponse {
 }
 
 interface PaymentAccountsResponse { accounts: PaymentAccounts }
+interface PlansResponse { plans: Plan[] }
+
+type PlanPriceDraft = { originalPrice: string; salePrice: string };
+
+function PlanPricingPanel() {
+  const { t } = useI18n();
+  const queryClient = useQueryClient();
+  const [drafts, setDrafts] = useState<Record<string, PlanPriceDraft>>({});
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const query = useQuery({
+    queryKey: ['plans'],
+    queryFn: () => api.get<PlansResponse>('/api/plans'),
+  });
+
+  useEffect(() => {
+    if (!query.data?.plans) return;
+    setDrafts(
+      Object.fromEntries(
+        query.data.plans.map((plan) => [
+          plan.id,
+          {
+            originalPrice: String(plan.originalPrice),
+            salePrice: String(plan.salePrice),
+          },
+        ])
+      )
+    );
+  }, [query.data?.plans]);
+
+  const saveMutation = useMutation({
+    mutationFn: ({ id, draft }: { id: string; draft: PlanPriceDraft }) =>
+      api.put<{ plan: Plan }>(`/api/plans/${id}`, {
+        originalPrice: Number(draft.originalPrice),
+        salePrice: Number(draft.salePrice),
+      }),
+    onSuccess: () => {
+      setError(null);
+      setMessage(t('admin.pricing.saved'));
+      void queryClient.invalidateQueries({ queryKey: ['plans'] });
+    },
+    onError: (err) => {
+      setMessage(null);
+      setError((err as Error).message);
+    },
+  });
+
+  const updateDraft = (id: string, key: keyof PlanPriceDraft, value: string) =>
+    setDrafts((current) => ({
+      ...current,
+      [id]: {
+        originalPrice: current[id]?.originalPrice ?? '',
+        salePrice: current[id]?.salePrice ?? '',
+        [key]: value,
+      },
+    }));
+
+  return (
+    <section className="card space-y-4 p-5">
+      <div className="space-y-1">
+        <h2 className="text-lg font-bold">{t('admin.pricing.title')}</h2>
+        <p className="text-sm text-slate-500 dark:text-slate-400">{t('admin.pricing.subtitle')}</p>
+      </div>
+
+      {query.isLoading ? (
+        <div className="flex justify-center py-6"><Spinner className="h-6 w-6" /></div>
+      ) : query.isError ? (
+        <ErrorState
+          message={(query.error as Error).message ?? t('common.error')}
+          onRetry={() => void query.refetch()}
+        />
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-3">
+          {(query.data?.plans ?? []).map((plan) => {
+            const draft = drafts[plan.id] ?? {
+              originalPrice: String(plan.originalPrice),
+              salePrice: String(plan.salePrice),
+            };
+            return (
+              <div key={plan.id} className="space-y-3 rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+                <div>
+                  <p className="font-bold">{plan.name}</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {plan.durationDays}{' '}
+                    {plan.durationDays === 1 ? t('subscribe.day') : t('subscribe.days')}
+                  </p>
+                </div>
+                <div>
+                  <label className="label text-xs">{t('admin.pricing.originalPrice')}</label>
+                  <input
+                    type="number"
+                    min={1}
+                    className="input"
+                    value={draft.originalPrice}
+                    onChange={(event) => updateDraft(plan.id, 'originalPrice', event.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="label text-xs">{t('admin.pricing.salePrice')}</label>
+                  <input
+                    type="number"
+                    min={1}
+                    className="input"
+                    value={draft.salePrice}
+                    onChange={(event) => updateDraft(plan.id, 'salePrice', event.target.value)}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary w-full"
+                  disabled={saveMutation.isPending}
+                  onClick={() => saveMutation.mutate({ id: plan.id, draft })}
+                >
+                  {saveMutation.isPending ? t('common.loading') : t('admin.pricing.save')}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {message && <p className="text-sm font-medium text-brand-700 dark:text-brand-300">{message}</p>}
+      {error && <p className="text-sm font-medium text-rose-600 dark:text-rose-300">{error}</p>}
+    </section>
+  );
+}
 
 function PaymentAccountsPanel() {
   const { t } = useI18n();
@@ -313,6 +440,8 @@ export function AdminOverviewPage() {
       </div>
 
       <DailyMaintenancePanel />
+
+      <PlanPricingPanel />
 
       <PaymentAccountsPanel />
 

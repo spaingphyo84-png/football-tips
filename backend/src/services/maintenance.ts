@@ -87,6 +87,15 @@ function log(scope: string, message: string): void {
   console.log(`[maintenance:${scope}] ${message}`);
 }
 
+async function safeRetier(): Promise<void> {
+  try {
+    await refreshBankerFlag();
+    log('tiers', 'Enforced confidence tiers and refreshed the Banker of the Day.');
+  } catch (err) {
+    log('tiers', `Tier refresh failed: ${(err as Error).message}`);
+  }
+}
+
 async function safeArchive(): Promise<void> {
   try {
     const summary = await archiveOldMatches();
@@ -141,7 +150,10 @@ export function startMaintenanceScheduler(): void {
   if (schedulerStarted) return;
   schedulerStarted = true;
 
-  void safeArchive();
+  void (async () => {
+    await safeRetier();
+    await safeArchive();
+  })();
   void safeVipExpiry();
   setTimeout(() => void safeResultCheck(), 5000);
 

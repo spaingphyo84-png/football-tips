@@ -24,6 +24,10 @@ interface PaymentForm {
   amount: number;
 }
 
+function planSalePrice(plan: Plan): number {
+  return plan.salePrice > 0 ? plan.salePrice : plan.priceMMK;
+}
+
 function AccountRow({ provider, name, number }: { provider: string; name?: string; number?: string }) {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
@@ -100,7 +104,7 @@ export function SubscribePage() {
   }, [plans, selectedPlanId]);
 
   useEffect(() => {
-    if (selectedPlan) setValue('amount', selectedPlan.priceMMK);
+    if (selectedPlan) setValue('amount', planSalePrice(selectedPlan));
   }, [selectedPlan, setValue]);
 
   const mutation = useMutation({
@@ -188,6 +192,8 @@ export function SubscribePage() {
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {plans.map((plan) => {
             const isSelected = plan.id === selectedPlanId;
+            const salePrice = planSalePrice(plan);
+            const hasDiscount = plan.originalPrice > salePrice;
             return (
               <button
                 key={plan.id}
@@ -199,24 +205,43 @@ export function SubscribePage() {
                     : 'hover:-translate-y-0.5 hover:border-brand-300'
                 }`}
               >
-                <div className="flex items-center justify-between">
+                <div className="flex items-start justify-between gap-2">
                   <p className="text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                     {plan.name}
                   </p>
-                  {isSelected && (
-                    <span className="badge bg-brand-100 text-brand-700 dark:bg-brand-900/40 dark:text-brand-300">
-                      {t('subscribe.selected')}
+                  <div className="flex flex-col items-end gap-1">
+                    {hasDiscount && (
+                      <span className="badge bg-gradient-to-r from-rose-500 to-orange-400 text-white shadow-sm">
+                        {t('subscribe.discountBadge')}
+                      </span>
+                    )}
+                    {isSelected && (
+                      <span className="badge bg-brand-100 text-brand-700 dark:bg-brand-900/40 dark:text-brand-300">
+                        {t('subscribe.selected')}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="mt-3 flex flex-wrap items-end gap-x-2 gap-y-1">
+                  {hasDiscount && (
+                    <span className="text-lg font-bold text-slate-400 line-through decoration-rose-400 decoration-2 dark:text-slate-500">
+                      {formatMMK(plan.originalPrice)}
+                      <span className="ml-1 text-xs font-medium">{t('subscribe.mmk')}</span>
                     </span>
                   )}
+                  <p className="text-3xl font-extrabold tracking-tight text-emerald-600 dark:text-emerald-400">
+                    {formatMMK(salePrice)}
+                    <span className="ml-1 text-sm font-medium text-slate-500 dark:text-slate-400">
+                      {t('subscribe.mmk')}
+                    </span>
+                  </p>
                 </div>
-                <p className="mt-3 text-3xl font-extrabold tracking-tight">
-                  {formatMMK(plan.priceMMK)}
-                  <span className="ml-1 text-sm font-medium text-slate-500 dark:text-slate-400">
-                    {t('subscribe.mmk')}
-                  </span>
+                <p className="mt-1 text-sm font-semibold text-emerald-700 dark:text-emerald-300">
+                  {t('subscribe.perDayNote')}
                 </p>
                 <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                  {plan.durationDays} {t('subscribe.days')}
+                  {plan.durationDays}{' '}
+                  {plan.durationDays === 1 ? t('subscribe.day') : t('subscribe.days')}
                 </p>
               </button>
             );
@@ -255,7 +280,8 @@ export function SubscribePage() {
               id="amount"
               type="number"
               min={1}
-              className="input"
+              readOnly
+              className="input bg-slate-100 dark:bg-slate-900"
               {...register('amount', { required: true, valueAsNumber: true, min: 1 })}
             />
             {errors.amount && <p className="field-error">{t('common.error')}</p>}

@@ -439,8 +439,8 @@ export function AdminPredictionsPage() {
             {t('admin.predictions.empty')}
           </p>
         ) : (
-          <div className="card overflow-x-auto">
-            <table className="min-w-[980px] w-full text-sm">
+          <div className="card overflow-x-auto md:overflow-visible">
+            <table className="table-stack w-full text-sm">
               <thead className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400">
                 <tr>
                   <th className="px-4 py-3 font-semibold">Match</th>
@@ -456,7 +456,7 @@ export function AdminPredictionsPage() {
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {predictions.map((prediction) => (
                   <tr key={prediction.id}>
-                    <td className="px-4 py-3">
+                    <td data-label="Match" className="px-4 py-3">
                       <p className="font-medium">
                         {prediction.match.homeTeam} vs {prediction.match.awayTeam}
                       </p>
@@ -464,8 +464,8 @@ export function AdminPredictionsPage() {
                         {prediction.match.league} · {formatDate(prediction.match.kickoff)}
                       </p>
                     </td>
-                    <td className="px-4 py-3">{t(`tipType.${prediction.tipType}`)}</td>
-                    <td className="px-4 py-3">
+                    <td data-label={t('admin.predictions.tipType')} className="px-4 py-3">{t(`tipType.${prediction.tipType}`)}</td>
+                    <td data-label={t('admin.predictions.tip')} className="px-4 py-3">
                       <div>{prediction.tip}</div>
                       {prediction.recommendedPick && (
                         <div className="text-xs text-slate-500 dark:text-slate-400">
@@ -478,8 +478,8 @@ export function AdminPredictionsPage() {
                         </span>
                       )}
                     </td>
-                    <td className="px-4 py-3 font-semibold">{prediction.predictedScore ?? '—'}</td>
-                    <td className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
+                    <td data-label={t('admin.predictions.predictedScore')} className="px-4 py-3 font-semibold">{prediction.predictedScore ?? '—'}</td>
+                    <td data-label={t('admin.predictions.myanmarOdds')} className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400">
                       {prediction.bodyOddsRaw ? (
                         <div>
                           {t('prediction.bodyOdds')}: {prediction.bodyOddsRaw}
@@ -492,11 +492,11 @@ export function AdminPredictionsPage() {
                       ) : null}
                       {!prediction.bodyOddsRaw && !prediction.goalTotalRaw ? '—' : null}
                     </td>
-                    <td className="px-4 py-3">{prediction.confidence}%</td>
-                    <td className="px-4 py-3">
+                    <td data-label={t('prediction.confidence')} className="px-4 py-3">{prediction.confidence}%</td>
+                    <td data-label={t('prediction.result')} className="px-4 py-3">
                       <ResultBadge status={prediction.resultStatus} />
                     </td>
-                    <td className="whitespace-nowrap px-4 py-3">
+                    <td data-label={t('common.actions')} className="whitespace-nowrap px-4 py-3">
                       <div className="flex gap-1">
                         <button
                           type="button"

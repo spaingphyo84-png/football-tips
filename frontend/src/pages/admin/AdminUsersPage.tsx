@@ -102,8 +102,8 @@ export function AdminUsersPage() {
           {t('admin.users.empty')}
         </p>
       ) : (
-        <div className="card overflow-x-auto">
-          <table className="min-w-[760px] w-full text-sm">
+        <div className="card overflow-x-auto md:overflow-visible">
+          <table className="table-stack w-full text-sm">
             <thead className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400">
               <tr>
                 <th className="px-4 py-3 font-semibold">{t('admin.users.email')}</th>
@@ -116,17 +116,17 @@ export function AdminUsersPage() {
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {users.map((user) => (
                 <tr key={user.id}>
-                  <td className="px-4 py-3 font-medium">{user.email}</td>
-                  <td className="px-4 py-3">
+                  <td data-label={t('admin.users.email')} className="px-4 py-3 font-medium">{user.email}</td>
+                  <td data-label={t('admin.users.role')} className="px-4 py-3">
                     <RoleBadge role={user.role} />
                   </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-slate-500 dark:text-slate-400">
+                  <td data-label={t('admin.users.vipUntil')} className="whitespace-nowrap px-4 py-3 text-slate-500 dark:text-slate-400">
                     {user.vipExpiresAt ? formatDate(user.vipExpiresAt) : '—'}
                   </td>
-                  <td className="whitespace-nowrap px-4 py-3 text-slate-500 dark:text-slate-400">
+                  <td data-label={t('payment.date')} className="whitespace-nowrap px-4 py-3 text-slate-500 dark:text-slate-400">
                     {user.createdAt ? formatDate(user.createdAt) : '—'}
                   </td>
-                  <td className="px-4 py-3">
+                  <td data-label={t('admin.users.changeRole')} className="px-4 py-3">
                     <RoleSelect
                       user={user}
                       disabled={roleMutation.isPending}

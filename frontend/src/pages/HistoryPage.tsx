@@ -57,8 +57,8 @@ export function HistoryPage() {
             {t('common.empty')}
           </p>
         ) : (
-          <div className="card overflow-x-auto">
-            <table className="min-w-[640px] w-full text-sm">
+          <div className="card overflow-x-auto md:overflow-visible">
+            <table className="table-stack w-full text-sm">
               <thead className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400">
                 <tr>
                   <th className="px-4 py-3 font-semibold">{t('history.league')}</th>
@@ -72,12 +72,12 @@ export function HistoryPage() {
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {leagueRows.map(([league, bucket]) => (
                   <tr key={league}>
-                    <td className="px-4 py-3 font-medium">{league}</td>
-                    <td className="px-4 py-3">{bucket.settled}</td>
-                    <td className="px-4 py-3 text-brand-600 dark:text-brand-400">{bucket.wins}</td>
-                    <td className="px-4 py-3 text-rose-600 dark:text-rose-400">{bucket.losses}</td>
-                    <td className="px-4 py-3">{formatPercent(bucket.winRate)}</td>
-                    <td className="px-4 py-3">{formatPercent(bucket.roi)}</td>
+                    <td data-label={t('history.league')} className="px-4 py-3 font-medium">{league}</td>
+                    <td data-label={t('stats.settled')} className="px-4 py-3">{bucket.settled}</td>
+                    <td data-label={t('stats.wins')} className="px-4 py-3 text-brand-600 dark:text-brand-400">{bucket.wins}</td>
+                    <td data-label={t('stats.losses')} className="px-4 py-3 text-rose-600 dark:text-rose-400">{bucket.losses}</td>
+                    <td data-label={t('stats.winRate')} className="px-4 py-3">{formatPercent(bucket.winRate)}</td>
+                    <td data-label={t('stats.roi')} className="px-4 py-3">{formatPercent(bucket.roi)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -102,8 +102,8 @@ export function HistoryPage() {
             {t('history.empty')}
           </p>
         ) : (
-          <div className="card overflow-x-auto">
-            <table className="min-w-[860px] w-full text-sm">
+          <div className="card overflow-x-auto md:overflow-visible">
+            <table className="table-stack w-full text-sm">
               <thead className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400">
                 <tr>
                   <th className="px-4 py-3 font-semibold">{t('history.date')}</th>
@@ -118,16 +118,16 @@ export function HistoryPage() {
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {historyQuery.data?.predictions.map((row) => (
                   <tr key={row.id}>
-                    <td className="whitespace-nowrap px-4 py-3 text-slate-500 dark:text-slate-400">
+                    <td data-label={t('history.date')} className="whitespace-nowrap px-4 py-3 text-slate-500 dark:text-slate-400">
                       {formatDateShort(row.publishedAt)}
                     </td>
-                    <td className="px-4 py-3">{row.match.league}</td>
-                    <td className="px-4 py-3">
+                    <td data-label={t('admin.predictions.league')} className="px-4 py-3">{row.match.league}</td>
+                    <td data-label="Match" className="px-4 py-3">
                       <span className="font-medium">{row.match.homeTeam}</span>
                       <span className="text-slate-400"> vs </span>
                       <span className="font-medium">{row.match.awayTeam}</span>
                     </td>
-                    <td className="px-4 py-3">
+                    <td data-label={t('history.pick')} className="px-4 py-3">
                       <div className="font-medium">
                         {row.tip ?? (row.locked ? t('prediction.locked') : '—')}
                       </div>
@@ -141,7 +141,7 @@ export function HistoryPage() {
                         </div>
                       )}
                     </td>
-                    <td className="px-4 py-3">
+                    <td data-label={t('history.predictedVsActual')} className="px-4 py-3">
                       <div className="font-semibold">{row.predictedScore ?? '—'}</div>
                       {row.match.homeScore != null && row.match.awayScore != null && (
                         <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -149,10 +149,10 @@ export function HistoryPage() {
                         </div>
                       )}
                     </td>
-                    <td className="px-4 py-3">
+                    <td data-label={t('prediction.result')} className="px-4 py-3">
                       <ResultBadge status={row.resultStatus} />
                     </td>
-                    <td className="px-4 py-3 font-semibold">{formatUnits(row.profitUnits)}</td>
+                    <td data-label={t('prediction.profit')} className="px-4 py-3 font-semibold">{formatUnits(row.profitUnits)}</td>
                   </tr>
                 ))}
               </tbody>

@@ -1,60 +1,132 @@
 import { prisma } from '../lib/prisma';
 
+const FREE_CONFIDENCE_MIN = 65;
+const FREE_CONFIDENCE_MAX = 74;
+const VIP_CONFIDENCE_MIN = 80;
+const VIP_CONFIDENCE_MAX = 92;
+
+export interface TierCandidate {
+  id: string;
+  confidence: number;
+  publishedAt: Date;
+  resultStatus?: string;
+}
+
+export interface TierAssignment {
+  id: string;
+  confidence: number;
+  isFree: boolean;
+}
+
+function spreadConfidence(index: number, total: number, min: number, max: number): number {
+  if (total <= 1) return max;
+  const t = index / (total - 1);
+  return Math.max(min, Math.min(max, Math.round(max - t * (max - min))));
+}
+
 /**
- * Flag the single highest-confidence pending pick of the current 12:00 PM MMT
- * cycle as the "Banker of the Day". Skipped (risky) picks are never bankers.
+ * Strict confidence tiering for the current Football Day cycle.
  *
- * Also marks top 1-2 VIP picks (confidence >= 80) in the current cycle as
- * Super Bankers. Super Banker is a VIP-only premium tag.
+ * - Every pick is ranked by confidence DESC before anything else.
+ * - All high-confidence picks (80-92) are VIP-only.
+ * - Free picks are always capped below 75 (65-74).
+ * - When no pick reaches 80, the strongest picks are promoted to VIP so the
+ *   premium feed (and a daily Banker) still exists.
  */
-export async function refreshBankerFlag(predictionIds?: string[]): Promise<string | null> {
-  const baseWhere = {
-    isSkipped: false,
-    resultStatus: 'PENDING',
-    match: { archivedAt: null },
-  } as const;
+export function planConfidenceTiers(candidates: TierCandidate[]): TierAssignment[] {
+  // Stable sort keeps the original batch order for equal confidences while
+  // still guaranteeing the highest confidence always ranks first.
+  const ranked = [...candidates].sort((a, b) => b.confidence - a.confidence);
+  if (!ranked.length) return [];
 
-  // Banker of the Day must be a VIP pick only (never a Free match).
-  const bankerWhere = { ...baseWhere, isFree: false } as const;
+  const high = ranked.filter((candidate) => candidate.confidence >= VIP_CONFIDENCE_MIN);
+  let vip: TierCandidate[];
+  let free: TierCandidate[];
 
-  const scopedIds = predictionIds?.filter(Boolean) ?? [];
-  let top = scopedIds.length
-    ? await prisma.prediction.findFirst({
-        where: { ...bankerWhere, id: { in: scopedIds } },
-        orderBy: [{ confidence: 'desc' }, { publishedAt: 'desc' }],
-        select: { id: true },
-      })
-    : null;
+  if (high.length > 0) {
+    vip = high;
+    free = ranked.filter((candidate) => candidate.confidence < VIP_CONFIDENCE_MIN);
+    // Tiny all-high batches still keep one public sample. It is capped to the
+    // FREE range so no 75%+ pick is ever visible outside VIP.
+    if (free.length === 0 && ranked.length === 2) {
+      const demoted = vip.pop();
+      if (demoted) free = [demoted];
+    }
+  } else {
+    const vipCount = ranked.length === 1 ? 1 : Math.min(2, ranked.length - 1);
+    vip = ranked.slice(0, vipCount);
+    free = ranked.slice(vipCount);
+  }
 
-  if (!top) {
-    top = await prisma.prediction.findFirst({
-      where: bankerWhere,
-      orderBy: [{ confidence: 'desc' }, { publishedAt: 'desc' }],
-      select: { id: true },
+  const assignments: TierAssignment[] = [];
+  vip.forEach((candidate, index) => {
+    assignments.push({
+      id: candidate.id,
+      confidence: spreadConfidence(index, vip.length, VIP_CONFIDENCE_MIN, VIP_CONFIDENCE_MAX),
+      isFree: false,
     });
-  }
-
-  await prisma.prediction.updateMany({ where: { isBanker: true }, data: { isBanker: false } });
-  if (top) {
-    await prisma.prediction.update({ where: { id: top.id }, data: { isBanker: true } });
-  }
-
-  // Super banker: top 1-2 VIP pending picks with confidence >= 80 (target 88-92) in active cycle.
-  await prisma.prediction.updateMany({ where: { isSuperBanker: true }, data: { isSuperBanker: false } });
-  const vipTop = await prisma.prediction.findMany({
-    where: { ...baseWhere, isFree: false, confidence: { gte: 80 } },
-    orderBy: [{ confidence: 'desc' }, { publishedAt: 'desc' }],
-    take: 2,
-    select: { id: true, confidence: true },
   });
-  const superPicks = vipTop.filter((p) => p.confidence >= 88);
-  const finalSupers = (superPicks.length > 0 ? superPicks : vipTop.slice(0, 1)).slice(0, 2);
-  if (finalSupers.length > 0) {
-    await prisma.prediction.updateMany({
-      where: { id: { in: finalSupers.map((p) => p.id) } },
-      data: { isSuperBanker: true },
+  free.forEach((candidate, index) => {
+    assignments.push({
+      id: candidate.id,
+      confidence: spreadConfidence(index, free.length, FREE_CONFIDENCE_MIN, FREE_CONFIDENCE_MAX),
+      isFree: true,
     });
-  }
+  });
 
-  return top?.id ?? null;
+  return assignments;
+}
+
+async function loadActiveCandidates(): Promise<TierCandidate[]> {
+  return prisma.prediction.findMany({
+    where: { isSkipped: false, match: { archivedAt: null } },
+    select: { id: true, confidence: true, publishedAt: true, resultStatus: true },
+    // Latest first so equal-confidence picks favour the newest batch.
+    orderBy: { publishedAt: 'desc' },
+  });
+}
+
+/**
+ * Enforce the confidence tier ranges and flag the single highest-confidence VIP
+ * pick as both Banker of the Day and Super Banker. Returns the banker id.
+ */
+export async function refreshBankerFlag(_predictionIds?: string[]): Promise<string | null> {
+  const candidates = await loadActiveCandidates();
+  const assignments = planConfidenceTiers(candidates);
+  const pendingIds = new Set(
+    candidates
+      .filter((candidate) => candidate.resultStatus === 'PENDING')
+      .map((candidate) => candidate.id)
+  );
+  // Banker of the Day must be the top VIP pick that has not been settled yet.
+  const bankerId =
+    assignments.find((assignment) => !assignment.isFree && pendingIds.has(assignment.id))?.id ??
+    null;
+
+  await prisma.$transaction(async (tx) => {
+    for (const assignment of assignments) {
+      await tx.prediction.update({
+        where: { id: assignment.id },
+        data: { confidence: assignment.confidence, isFree: assignment.isFree },
+      });
+    }
+
+    await tx.prediction.updateMany({
+      where: { isBanker: true },
+      data: { isBanker: false },
+    });
+    await tx.prediction.updateMany({
+      where: { isSuperBanker: true },
+      data: { isSuperBanker: false },
+    });
+
+    if (bankerId) {
+      await tx.prediction.update({
+        where: { id: bankerId },
+        data: { isBanker: true, isSuperBanker: true },
+      });
+    }
+  });
+
+  return bankerId;
 }

@@ -37,6 +37,9 @@ export function VipPromoBanner({
               <SparklesIcon className="h-4 w-4" />
               {t('vip.banner.badge')}
             </div>
+            <p className="inline-flex rounded-lg bg-rose-500/20 px-3 py-1.5 text-sm font-extrabold text-amber-200 ring-1 ring-rose-400/40">
+              {t('vip.banner.discount')}
+            </p>
             <h3 className="text-lg font-extrabold leading-snug sm:text-2xl">
               🔥 {t('vip.banner.title', { count: vipCount, superCount: superBankerCount, confidence: Math.round(maxVipConfidence) })}
             </h3>
