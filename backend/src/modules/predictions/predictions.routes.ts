@@ -9,7 +9,10 @@ import { generatePredictionDraft } from '../../services/aiPrediction';
 import { extractMatchesFromImport, ExtractedMatch } from '../../services/matchExtraction';
 import { extractResultsFromImport } from '../../services/resultExtraction';
 import { settleExtractedResults } from '../../services/resultSettlement';
-import { planConfidenceTiers, refreshBankerFlag } from '../../services/banker';
+import {
+  freezePublishFields,
+  planConfidenceTiers,
+} from '../../services/banker';
 import { normalizeTeamName } from '../../utils/teamMatch';
 import { uploadImportImage } from '../../middleware/upload';
 import { ApiError } from '../../middleware/error';
@@ -103,6 +106,7 @@ function serializePrediction(prediction: any, canViewFull: boolean) {
     isBanker: prediction.isBanker,
     isSuperBanker: Boolean(prediction.isSuperBanker),
     isSkipped: prediction.isSkipped,
+    displayOrder: prediction.displayOrder ?? 0,
     publishedAt: prediction.publishedAt,
     bodyOddsRaw: locked ? null : prediction.bodyOddsRaw,
     bodyGoalLine: locked ? null : prediction.bodyGoalLine,
@@ -296,6 +300,7 @@ async function createPreparedBatch(
   const autoGate = options.autoGate !== false;
   return prisma.$transaction(async (tx) => {
     const saved = new Map<string, any>();
+    const newPredictionIds = new Set<string>();
 
     for (const item of items) {
       const isSkipped =
@@ -376,6 +381,7 @@ async function createPreparedBatch(
           },
           include: { match: true },
         });
+        newPredictionIds.add(prediction.id);
       }
       saved.set(prediction.id, prediction);
     }
@@ -403,6 +409,23 @@ async function createPreparedBatch(
           prediction.confidence = assignment.confidence;
         }
       }
+    }
+
+    // Freeze Banker badges and display order on first publish only. Duplicates
+    // and re-uploads keep the values assigned by their original publish.
+    const newPublished = created
+      .filter((prediction) => newPredictionIds.has(prediction.id))
+      .map((prediction) => ({
+        id: prediction.id,
+        confidence: prediction.confidence,
+        isFree: prediction.isFree,
+        isSkipped: prediction.isSkipped,
+      }));
+    const frozen = await freezePublishFields(tx, newPublished);
+    const frozenById = new Map(frozen.map((fields) => [fields.id, fields]));
+    for (const prediction of created) {
+      const fields = frozenById.get(prediction.id);
+      if (fields) Object.assign(prediction, fields);
     }
 
     return created;
@@ -460,14 +483,14 @@ predictionsRouter.get('/', optionalAuth, async (req, res) => {
       ? {}
       : { isSkipped: false, match: { archivedAt: null } },
     include: { match: true },
-    // Confidence always wins: the daily banker must appear first, ahead of any
-    // lower-confidence pick regardless of when it was published.
-    orderBy: [{ confidence: 'desc' }, { publishedAt: 'desc' }],
+    // Display order is frozen at publish time so settled/lost cards never move
+    // or hand their Banker badge to another pick.
+    orderBy: [{ displayOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
   });
   const now = new Date();
   const serialized = predictions.map((prediction) => serializePrediction(prediction, canViewFull));
   const vipCount = serialized.filter((p) => !p.isFree).length;
-  const superBankerCount = serialized.filter((p) => !p.isFree && p.isSuperBanker).length;
+  const superBankerCount = serialized.filter((p) => !p.isFree && p.isBanker).length;
   const maxVipConfidence = serialized
     .filter((p) => !p.isFree && typeof p.confidence === 'number')
     .reduce((m, p) => Math.max(m, Number(p.confidence)), 0);
@@ -520,6 +543,7 @@ predictionsRouter.get('/teasers', optionalAuth, async (req, res) => {
         isVip: !prediction.isFree,
         isBanker: prediction.isBanker,
         isSkipped: prediction.isSkipped,
+        displayOrder: prediction.displayOrder ?? 0,
         locked,
       };
     }),
@@ -557,6 +581,7 @@ predictionsRouter.get('/history', optionalAuth, async (req, res) => {
         isBanker: prediction.isBanker,
         isSuperBanker: Boolean((prediction as any).isSuperBanker),
         isSkipped: prediction.isSkipped,
+        displayOrder: prediction.displayOrder ?? 0,
         locked,
         publishedAt: prediction.publishedAt,
         bodyOddsRaw: locked ? null : prediction.bodyOddsRaw,
@@ -754,13 +779,6 @@ predictionsRouter.post(
 
     try {
       const created = await createPreparedBatch(prepared);
-      const bankerId = await refreshBankerFlag(
-        created.filter((prediction) => !prediction.isSkipped).map((prediction) => prediction.id)
-      );
-      for (const prediction of created) {
-        prediction.isBanker = prediction.id === bankerId;
-        prediction.isSuperBanker = prediction.id === bankerId;
-      }
       void broadcastFreePicks(created);
       res.status(201).json({
         predictions: created.map((prediction) => serializePrediction(prediction, true)),
@@ -881,12 +899,6 @@ predictionsRouter.post(
       // are surfaced in the admin "Skipped / Risky Games" review section.
       const published = created.filter((prediction) => !prediction.isSkipped);
       const skipped = created.filter((prediction) => prediction.isSkipped);
-
-      const bankerId = await refreshBankerFlag(published.map((prediction) => prediction.id));
-      for (const prediction of created) {
-        prediction.isBanker = prediction.id === bankerId;
-        prediction.isSuperBanker = prediction.id === bankerId;
-      }
 
       void broadcastFreePicks(published);
       res.status(201).json({
@@ -1026,9 +1038,15 @@ predictionsRouter.post(
       include: { match: true },
     });
 
-    const bankerId = await refreshBankerFlag();
-    prediction.isBanker = prediction.id === bankerId;
-    prediction.isSuperBanker = prediction.id === bankerId;
+    const frozen = await freezePublishFields(prisma, [
+      {
+        id: prediction.id,
+        confidence: prediction.confidence,
+        isFree: prediction.isFree,
+        isSkipped: prediction.isSkipped,
+      },
+    ]);
+    if (frozen[0]) Object.assign(prediction, frozen[0]);
     res.status(201).json({ prediction: serializePrediction(prediction, true) });
   }
 );
@@ -1100,9 +1118,6 @@ predictionsRouter.patch(
       include: { match: true },
     });
 
-    const bankerId = await refreshBankerFlag();
-    prediction.isBanker = prediction.id === bankerId;
-    prediction.isSuperBanker = prediction.id === bankerId;
     res.json({ prediction: serializePrediction(prediction, true) });
   }
 );
@@ -1118,7 +1133,6 @@ predictionsRouter.delete(
       return;
     }
     await prisma.prediction.delete({ where: { id: req.params.id } });
-    await refreshBankerFlag();
     res.status(204).send();
   }
 );

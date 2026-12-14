@@ -3,7 +3,6 @@ import { prisma } from '../lib/prisma';
 import { settlePrediction } from '../utils/myanmarOdds';
 import { teamNameSimilarity } from '../utils/teamMatch';
 import type { ExtractedResult } from './resultExtraction';
-import { refreshBankerFlag } from './banker';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MIN_TEAM_SIMILARITY = 0.58;
@@ -202,10 +201,6 @@ export async function settleExtractedResults(
       orientation,
       settled: candidate.predictions.length,
     });
-  }
-
-  if (settled > 0) {
-    await refreshBankerFlag();
   }
 
   return {

@@ -30,8 +30,12 @@ A `VIP` user is gated by both `role === VIP/ADMIN` and an unexpired `vipExpiresA
   status (`PENDING|APPROVED|REJECTED`), reviewedBy, reviewedAt, rejectionReason, timestamps.
 - `Match`: league, homeTeam, awayTeam, kickoff, status (`SCHEDULED|FINISHED|VOID`),
   homeScore, awayScore, timestamps.
-- `Prediction`: match, tipType, tip, confidence (0-100), analysis, isFree, publishedAt,
-  Myanmar body/goal odds fields, resultStatus (`PENDING|WIN|LOSS|PUSH|VOID`), profitUnits, timestamps.
+- `Prediction`: match, tipType, tip, confidence (0-100), analysis, isFree, isBanker,
+  displayOrder (immutable publish order), publishedAt, Myanmar body/goal odds fields,
+  resultStatus (`PENDING|WIN|LOSS|PUSH|VOID`), profitUnits, timestamps.
+- Banker Pick: every VIP prediction whose final stored confidence is >= 88 at publish time.
+  `displayOrder` and the badge are frozen on first publish; settlement/archive/re-upload never
+  moves a card or transfers the badge.
 
 ## 5. Myanmar Odds (Body Handicap & Goal Total)
 Notation is shared by Body (Asian handicap) and Goal Total markets.
@@ -45,10 +49,11 @@ Normalization: `parseMyanmarOdds(raw) -> { goalLine: number, modifierPct: number
 | `=`     | 0        | 0           | level; draw = push/void |
 | `0-50`  | 0        | -0.50       | |
 | `1-50`  | 1        | -0.50       | margin = 1 → favorite loses 50% stake |
-| `1-90`  | 1        | -0.90       | |
-| `1-100` | 1        | -1.00       | |
+| `1-90`  | 1        | -0.90       | margin = 1 → favorite loses only 10% stake |
+| `1-100` | 1        | -1.00       | margin = 1 → push/void |
 | `2+30`  | 2        | +0.30       | total/margin = 2 → over wins 30% stake |
 | `3+75`  | 3        | +0.75       | |
+| `3-90`  | 3        | -0.90       | exactly 3 goals → Over loses 0.10, Under wins 0.90 |
 
 Rules:
 - Percentages are integers 0–100.

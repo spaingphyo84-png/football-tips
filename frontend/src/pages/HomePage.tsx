@@ -50,22 +50,22 @@ export function HomePage() {
       predictionsQuery.data?.cycleEnd
     ) ||
     currentFootballDayWindowLabel();
-  const byConfidenceThenBanker = (a: Prediction, b: Prediction) =>
-    (b.confidence ?? 0) - (a.confidence ?? 0) ||
-    Number(b.isBanker) - Number(a.isBanker) ||
-    new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime();
+  const byDisplayOrder = (a: Prediction, b: Prediction) =>
+    (a.displayOrder ?? 0) - (b.displayOrder ?? 0) ||
+    new Date(a.publishedAt).getTime() - new Date(b.publishedAt).getTime() ||
+    a.id.localeCompare(b.id);
   const freePicks = allPredictions
     .filter((prediction) => prediction.isFree)
-    .sort(byConfidenceThenBanker);
+    .sort(byDisplayOrder);
   const vipPicks = allPredictions
     .filter((prediction) => !prediction.isFree)
-    .sort(byConfidenceThenBanker);
+    .sort(byDisplayOrder);
 
   const vipStats = statsQuery.data?.vip;
   const vipStreak = statsQuery.data?.vipStreak;
   const vipTeaser = predictionsQuery.data?.vipTeaser ?? {
     vipCount: vipPicks.length,
-    superBankerCount: vipPicks.filter((p) => p.isSuperBanker).length,
+    superBankerCount: vipPicks.filter((p) => p.isBanker).length,
     maxVipConfidence: vipPicks.reduce((m, p) => Math.max(m, p.confidence ?? 0), 0),
   };
 

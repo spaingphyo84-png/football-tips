@@ -1,6 +1,5 @@
 import { env } from '../config/env';
 import { prisma } from '../lib/prisma';
-import { refreshBankerFlag } from './banker';
 import { runResultCheck } from './autoSettlement';
 import {
   bettingCycleLabel,
@@ -50,10 +49,6 @@ export async function archiveOldMatches(now: Date = new Date()): Promise<Archive
     data: { archivedAt: now },
   });
 
-  if (result.count > 0) {
-    await refreshBankerFlag();
-  }
-
   return {
     archived: result.count,
     cycleStart: cycleStart.toISOString(),
@@ -85,15 +80,6 @@ let schedulerStarted = false;
 function log(scope: string, message: string): void {
   // eslint-disable-next-line no-console
   console.log(`[maintenance:${scope}] ${message}`);
-}
-
-async function safeRetier(): Promise<void> {
-  try {
-    await refreshBankerFlag();
-    log('tiers', 'Enforced confidence tiers and refreshed the Banker of the Day.');
-  } catch (err) {
-    log('tiers', `Tier refresh failed: ${(err as Error).message}`);
-  }
 }
 
 async function safeArchive(): Promise<void> {
@@ -150,10 +136,7 @@ export function startMaintenanceScheduler(): void {
   if (schedulerStarted) return;
   schedulerStarted = true;
 
-  void (async () => {
-    await safeRetier();
-    await safeArchive();
-  })();
+  void safeArchive();
   void safeVipExpiry();
   setTimeout(() => void safeResultCheck(), 5000);
 

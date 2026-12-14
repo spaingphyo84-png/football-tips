@@ -28,22 +28,19 @@ export function PredictionCard({
   const locked = prediction.locked;
   const hasResult = 'resultStatus' in prediction;
   const isFree = 'isFree' in prediction ? prediction.isFree : false;
-  const isBanker = !isFree && 'isBanker' in prediction && prediction.isBanker === true;
-  const isSuperBanker = !isFree && 'isSuperBanker' in prediction && prediction.isSuperBanker === true;
+  const isBanker =
+    !isFree &&
+    (('isBanker' in prediction && prediction.isBanker === true) ||
+      ('isSuperBanker' in prediction && prediction.isSuperBanker === true));
   const side = pickSide(prediction);
 
   return (
     <article
       className={`card flex min-w-0 flex-col gap-4 p-4 transition hover:-translate-y-0.5 hover:shadow-lg sm:p-5 ${
-        isBanker || isSuperBanker ? 'banker-card' : ''
+        isBanker ? 'banker-card' : ''
       }`}
     >
-      {(isBanker || isSuperBanker) && (
-        <div className="banker-badge">
-          <span aria-hidden>🔥</span>
-          {isSuperBanker ? t('prediction.superBanker') : t('prediction.banker')}
-        </div>
-      )}
+      {isBanker && <div className="banker-badge">{t('prediction.banker')}</div>}
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">

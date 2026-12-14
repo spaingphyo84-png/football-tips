@@ -62,6 +62,7 @@ export interface Prediction {
   isBanker: boolean;
   isSuperBanker?: boolean;
   isSkipped: boolean;
+  displayOrder?: number;
   publishedAt: string;
   bodyOddsRaw: string | null;
   bodyGoalLine: number | null;
@@ -100,6 +101,7 @@ export interface PredictionTeaser {
   isBanker?: boolean;
   isSuperBanker?: boolean;
   isSkipped?: boolean;
+  displayOrder?: number;
   locked: boolean;
 }
 
@@ -116,6 +118,7 @@ export interface HistoryPrediction {
   isVip?: boolean;
   isBanker?: boolean;
   isSkipped?: boolean;
+  displayOrder?: number;
   publishedAt: string;
   bodyOddsRaw: string | null;
   bodySelection: 'HOME' | 'AWAY' | null;

@@ -1,9 +1,13 @@
-import { prisma } from '../lib/prisma';
-
 const FREE_CONFIDENCE_MIN = 65;
 const FREE_CONFIDENCE_MAX = 74;
 const VIP_CONFIDENCE_MIN = 80;
 const VIP_CONFIDENCE_MAX = 92;
+
+/**
+ * Any VIP pick at or above this confidence is a Banker Pick. Banker badges are
+ * frozen when the match is published and are never recalculated afterwards.
+ */
+export const BANKER_CONFIDENCE_MIN = 88;
 
 export interface TierCandidate {
   id: string;
@@ -16,6 +20,20 @@ export interface TierAssignment {
   id: string;
   confidence: number;
   isFree: boolean;
+}
+
+export interface PublishTierState {
+  id: string;
+  confidence: number;
+  isFree: boolean;
+  isSkipped?: boolean;
+}
+
+export interface FrozenBankerFields {
+  id: string;
+  displayOrder: number;
+  isBanker: boolean;
+  isSuperBanker: boolean;
 }
 
 function spreadConfidence(index: number, total: number, min: number, max: number): number {
@@ -31,7 +49,7 @@ function spreadConfidence(index: number, total: number, min: number, max: number
  * - All high-confidence picks (80-92) are VIP-only.
  * - Free picks are always capped below 75 (65-74).
  * - When no pick reaches 80, the strongest picks are promoted to VIP so the
- *   premium feed (and a daily Banker) still exists.
+ *   premium feed (and daily Banker Picks) still exists.
  */
 export function planConfidenceTiers(candidates: TierCandidate[]): TierAssignment[] {
   // Stable sort keeps the original batch order for equal confidences while
@@ -60,9 +78,21 @@ export function planConfidenceTiers(candidates: TierCandidate[]): TierAssignment
 
   const assignments: TierAssignment[] = [];
   vip.forEach((candidate, index) => {
+    const spread = spreadConfidence(
+      index,
+      vip.length,
+      VIP_CONFIDENCE_MIN,
+      VIP_CONFIDENCE_MAX
+    );
     assignments.push({
       id: candidate.id,
-      confidence: spreadConfidence(index, vip.length, VIP_CONFIDENCE_MIN, VIP_CONFIDENCE_MAX),
+      // Never demote an already-Banker-confidence VIP below 88 just because it
+      // shares a batch with even stronger picks. The badge is based on the
+      // final stored value, so this keeps every eligible pick banked.
+      confidence:
+        candidate.confidence >= BANKER_CONFIDENCE_MIN
+          ? Math.max(BANKER_CONFIDENCE_MIN, spread)
+          : spread,
       isFree: false,
     });
   });
@@ -77,56 +107,65 @@ export function planConfidenceTiers(candidates: TierCandidate[]): TierAssignment
   return assignments;
 }
 
-async function loadActiveCandidates(): Promise<TierCandidate[]> {
-  return prisma.prediction.findMany({
-    where: { isSkipped: false, match: { archivedAt: null } },
-    select: { id: true, confidence: true, publishedAt: true, resultStatus: true },
-    // Latest first so equal-confidence picks favour the newest batch.
-    orderBy: { publishedAt: 'desc' },
-  });
+/**
+ * Build the immutable publish-time banker fields for a batch of new picks.
+ *
+ * Every VIP pick with confidence >= 88 gets `isBanker: true`. `displayOrder`
+ * follows confidence DESC only on the first publish, then never changes, so a
+ * settled/lost pick can never swap positions or hand its badge to another pick.
+ */
+export function planFrozenBankerFields(
+  published: PublishTierState[],
+  startOrder: number
+): FrozenBankerFields[] {
+  const eligible = published.filter((prediction) => !prediction.isSkipped);
+  const ranked = [...eligible].sort(
+    (a, b) => b.confidence - a.confidence || a.id.localeCompare(b.id)
+  );
+
+  return ranked.map((prediction, index) => ({
+    id: prediction.id,
+    displayOrder: startOrder + index,
+    isBanker:
+      !prediction.isFree && prediction.confidence >= BANKER_CONFIDENCE_MIN,
+    isSuperBanker: false,
+  }));
 }
 
 /**
- * Enforce the confidence tier ranges and flag the single highest-confidence VIP
- * pick as both Banker of the Day and Super Banker. Returns the banker id.
+ * Persist banker badges and display order for newly published picks only.
+ *
+ * This runs at publish time (inside the publish transaction when possible) and
+ * must never be called from page reads, settlement jobs, or the archive job.
+ * Existing picks are left untouched so their order and badge stay immutable.
  */
-export async function refreshBankerFlag(_predictionIds?: string[]): Promise<string | null> {
-  const candidates = await loadActiveCandidates();
-  const assignments = planConfidenceTiers(candidates);
-  const pendingIds = new Set(
-    candidates
-      .filter((candidate) => candidate.resultStatus === 'PENDING')
-      .map((candidate) => candidate.id)
-  );
-  // Banker of the Day must be the top VIP pick that has not been settled yet.
-  const bankerId =
-    assignments.find((assignment) => !assignment.isFree && pendingIds.has(assignment.id))?.id ??
-    null;
+export async function freezePublishFields(
+  client: any,
+  published: PublishTierState[]
+): Promise<FrozenBankerFields[]> {
+  const eligible = published.filter((prediction) => !prediction.isSkipped);
+  if (!eligible.length) return [];
 
-  await prisma.$transaction(async (tx) => {
-    for (const assignment of assignments) {
-      await tx.prediction.update({
-        where: { id: assignment.id },
-        data: { confidence: assignment.confidence, isFree: assignment.isFree },
-      });
-    }
-
-    await tx.prediction.updateMany({
-      where: { isBanker: true },
-      data: { isBanker: false },
-    });
-    await tx.prediction.updateMany({
-      where: { isSuperBanker: true },
-      data: { isSuperBanker: false },
-    });
-
-    if (bankerId) {
-      await tx.prediction.update({
-        where: { id: bankerId },
-        data: { isBanker: true, isSuperBanker: true },
-      });
-    }
+  const aggregate = await client.prediction.aggregate({
+    _max: { displayOrder: true },
   });
+  const startOrder = (aggregate?._max?.displayOrder ?? 0) + 1;
+  const frozen = planFrozenBankerFields(eligible, startOrder);
 
-  return bankerId;
+  for (const fields of frozen) {
+    await client.prediction.update({
+      where: { id: fields.id },
+      data: fields,
+    });
+  }
+
+  return frozen;
+}
+
+/**
+ * @deprecated Banker badges are frozen at publish time. This no-op is kept so
+ * older imports keep compiling; it must never reassign a badge or display order.
+ */
+export async function refreshBankerFlag(_predictionIds?: string[]): Promise<null> {
+  return null;
 }

@@ -84,6 +84,20 @@ describe('Body handicap settlement', () => {
     });
   });
 
+  it('only loses the remaining juice on a full negative line (3-90 exact)', () => {
+    expect(settleBodyHandicap('HOME', 3, -0.9, 4, 1)).toEqual({
+      outcome: 'HALF_LOSS',
+      profitUnits: -0.1,
+    });
+  });
+
+  it('pushes on a -100 exact line', () => {
+    expect(settleBodyHandicap('HOME', 1, -1, 2, 1)).toEqual({
+      outcome: 'PUSH',
+      profitUnits: 0,
+    });
+  });
+
   it('applies a positive modifier at the exact line as a half win', () => {
     expect(settleBodyHandicap('AWAY', 1, 0.3, 1, 2)).toEqual({
       outcome: 'HALF_WIN',
@@ -132,6 +146,34 @@ describe('Goal total settlement', () => {
     expect(settleGoalTotal('UNDER', 2, 0.3, 1, 0)).toEqual({
       outcome: 'WIN',
       profitUnits: 1,
+    });
+  });
+
+  it('settles 3-90 Over at exactly 3 goals as a -0.10 loss', () => {
+    expect(settleGoalTotal('OVER', 3, -0.9, 2, 1)).toEqual({
+      outcome: 'HALF_LOSS',
+      profitUnits: -0.1,
+    });
+  });
+
+  it('settles 3-90 Under at exactly 3 goals as a +0.90 win', () => {
+    expect(settleGoalTotal('UNDER', 3, -0.9, 2, 1)).toEqual({
+      outcome: 'HALF_WIN',
+      profitUnits: 0.9,
+    });
+  });
+
+  it('settles 3+90 Over at exactly 3 goals as a +0.90 win', () => {
+    expect(settleGoalTotal('OVER', 3, 0.9, 2, 1)).toEqual({
+      outcome: 'HALF_WIN',
+      profitUnits: 0.9,
+    });
+  });
+
+  it('settles 3+90 Under at exactly 3 goals as a -0.90 loss', () => {
+    expect(settleGoalTotal('UNDER', 3, 0.9, 2, 1)).toEqual({
+      outcome: 'HALF_LOSS',
+      profitUnits: -0.9,
     });
   });
 });

@@ -2,7 +2,6 @@ import { env } from '../config/env';
 import { prisma } from '../lib/prisma';
 import { settlePrediction } from '../utils/myanmarOdds';
 import { normalizeTeamName, teamNameSimilarity } from '../utils/teamMatch';
-import { refreshBankerFlag } from './banker';
 import { notifyAdminAutoSettlement } from './telegram';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -586,7 +585,6 @@ export async function runResultCheck(now: Date = new Date()): Promise<ResultChec
   }
 
   if (settled > 0) {
-    await refreshBankerFlag();
     void notifyAdminAutoSettlement({
       settled,
       matches: matches.map((match) => ({

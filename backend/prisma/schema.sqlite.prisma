@@ -100,12 +100,14 @@ model Prediction {
   predictedScore   String?
   recommendedPick  String?
   isFree   Boolean   @default(false)
-  // Highest-confidence pick of the current 12:00 PM MMT cycle ("Banker of the Day").
+  // Frozen at publish time: every VIP pick with confidence >= 88.
   isBanker Boolean   @default(false)
-  // Top 1-2 surest VIP picks (confidence >= 80) marked as Super Banker.
+  // Legacy flag kept for older clients; new publishes always set it to false.
   isSuperBanker Boolean @default(false)
   // Risky match auto-skipped during screenshot auto-publish (confidence < 72).
   isSkipped Boolean  @default(false)
+  // Immutable publish order used to sort picks without moving settled cards.
+  displayOrder Int   @default(0)
   publishedAt DateTime @default(now())
 
   // Myanmar Body (Asian Handicap) odds — raw + normalized
@@ -137,6 +139,7 @@ model Prediction {
   @@index([isBanker])
   @@index([isSuperBanker])
   @@index([isSkipped])
+  @@index([displayOrder])
   @@index([resultStatus])
 }
 

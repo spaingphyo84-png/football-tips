@@ -81,13 +81,28 @@ export function normalizeMyanmarOddsRaw(raw: unknown): string | null {
   return cleanMyanmarOddsRaw(raw);
 }
 
+/**
+ * Settle at the exact goal line using 555Mix / Myanmar juice rules.
+ *
+ * Plus juice is the underdog payout: at the exact line it wins that percentage
+ * (e.g. `+90` -> +0.90). Minus juice is the favorite's discount: at the exact
+ * line it only loses the remaining percentage (`-90` -> -0.10, `-50` -> -0.50,
+ * `-100` -> 0.00 push). This is why `3-90` Over with exactly 3 goals is a
+ * -0.10 loss, not -0.90.
+ */
+function roundedUnits(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
 function settleAtLine(diff: number, modifierPct: number): Settlement {
   if (diff > 0) return { outcome: 'WIN', profitUnits: 1 };
   if (diff < 0) return { outcome: 'LOSS', profitUnits: -1 };
-  if (modifierPct >= 1) return { outcome: 'WIN', profitUnits: modifierPct };
-  if (modifierPct > 0) return { outcome: 'HALF_WIN', profitUnits: modifierPct };
-  if (modifierPct <= -1) return { outcome: 'LOSS', profitUnits: modifierPct };
-  if (modifierPct < 0) return { outcome: 'HALF_LOSS', profitUnits: modifierPct };
+  if (modifierPct >= 1) return { outcome: 'WIN', profitUnits: roundedUnits(modifierPct) };
+  if (modifierPct > 0) return { outcome: 'HALF_WIN', profitUnits: roundedUnits(modifierPct) };
+  if (modifierPct <= -1) return { outcome: 'PUSH', profitUnits: 0 };
+  if (modifierPct < 0) {
+    return { outcome: 'HALF_LOSS', profitUnits: roundedUnits(-(1 + modifierPct)) };
+  }
   return { outcome: 'VOID', profitUnits: 0 };
 }
 
@@ -119,9 +134,21 @@ export function settleGoalTotal(
   awayScore: number
 ): Settlement {
   const total = homeScore + awayScore;
-  const diff = side === 'OVER' ? total - goalLine : goalLine - total;
-  const modifier = side === 'OVER' ? modifierPct : -modifierPct;
-  return settleAtLine(diff, modifier);
+  if (side === 'OVER') {
+    return settleAtLine(total - goalLine, modifierPct);
+  }
+
+  const diff = goalLine - total;
+  // The stored modifier always describes the Over side. When it is negative,
+  // Under owns the positive juice (`3-90` -> Under +0.90 at the exact line).
+  if (modifierPct < 0) return settleAtLine(diff, -modifierPct);
+  // When it is positive, Under owns the negative juice (`3+90` -> Under -0.90
+  // at the exact line), which is a full-juice loss rather than the favorite's
+  // reduced -0.10 exact-line loss.
+  if (modifierPct > 0 && diff === 0) {
+    return { outcome: 'HALF_LOSS', profitUnits: -roundedUnits(modifierPct) };
+  }
+  return settleAtLine(diff, -modifierPct);
 }
 
 export interface SettleablePrediction {

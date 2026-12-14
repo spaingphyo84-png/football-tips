@@ -110,8 +110,8 @@ const en: Record<string, string> = {
   'prediction.profit': 'Profit',
   'prediction.predictedScore': 'Predicted score',
   'prediction.recommendedPick': 'Recommended pick',
-  'prediction.banker': 'BANKER OF THE DAY',
-  'prediction.superBanker': 'SUPER BANKER',
+  'prediction.banker': '🔥 အပိုင်ရွေးချယ်မှု (BANKER PICK)',
+  'prediction.superBanker': '🔥 အပိုင်ရွေးချယ်မှု (BANKER PICK)',
 
   'pick.HOME': 'Home',
   'pick.AWAY': 'Away',
@@ -550,8 +550,8 @@ const my: Record<string, string> = {
   'prediction.profit': 'အမြတ်',
   'prediction.predictedScore': 'ခန့်မှန်းရမှတ်',
   'prediction.recommendedPick': 'အကြံပြုရွေးချယ်မှု',
-  'prediction.banker': 'တစ်နေ့တာ အသေချာဆုံးပွဲ (BANKER OF THE DAY)',
-  'prediction.superBanker': 'ဒီနေ့ အာမခံပွဲ (SUPER BANKER)',
+  'prediction.banker': '🔥 အပိုင်ရွေးချယ်မှု (BANKER PICK)',
+  'prediction.superBanker': '🔥 အပိုင်ရွေးချယ်မှု (BANKER PICK)',
 
   'pick.HOME': 'အိမ်ရှင်',
   'pick.AWAY': 'အဝေးကွင်း',
