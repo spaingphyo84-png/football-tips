@@ -33,9 +33,9 @@ const DEFAULT_LEAGUE = 'Imported matches';
 const MAX_MATCHES = 12;
 const MAX_EXTRACT_TOKENS = 4096;
 const EXTRACT_MODELS = [
-  'meta-llama/llama-4-scout-17b-16e-instruct',
   'qwen/qwen3.8-27b',
-  'llama-3.2-90b-vision-preview',
+  'qwen/qwen3.8-27b',
+  'qwen/qwen3.8-27b',
 ];
 
 const EXTRACT_SYSTEM_PROMPT = `You are an expert OCR + football odds parser for 555Mix screenshots. Extract the fixtures and return ONLY valid JSON:
