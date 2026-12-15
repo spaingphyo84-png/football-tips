@@ -764,8 +764,8 @@ predictionsRouter.post(
       res.status(400).json({ error: 'Select at least one match to publish' });
       return;
     }
-    if (items.length > 50) {
-      res.status(400).json({ error: 'Publish at most 50 matches at a time' });
+    if (items.length > 100) {
+      res.status(400).json({ error: 'Publish at most 100 matches at a time' });
       return;
     }
 
@@ -800,89 +800,97 @@ predictionsRouter.post(
       res.status(400).json({ error: 'Select at least one fixture' });
       return;
     }
-    if (items.length > 30) {
-      res.status(400).json({ error: 'Publish at most 30 fixtures at a time' });
+    if (items.length > 100) {
+      res.status(400).json({ error: 'Publish at most 100 fixtures at a time' });
       return;
     }
     const allowMissingOdds = req.body?.allowMissingOdds === true;
 
     const prepared: PreparedImportItem[] = [];
     try {
-      for (let index = 0; index < items.length; index += 1) {
-        const raw = items[index];
-        const label = `Match ${index + 1}`;
-        const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+      const ANALYSIS_CHUNK_SIZE = 5;
+      const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+      for (let start = 0; start < items.length; start += ANALYSIS_CHUNK_SIZE) {
+        const chunk = items.slice(start, start + ANALYSIS_CHUNK_SIZE);
+        const chunkPrepared = await Promise.all(
+          chunk.map(async (raw: any, offset: number) => {
+            const index = start + offset;
+            const label = `Match ${index + 1}`;
+            const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
 
-        const league = text(raw?.league);
-        const homeTeam = text(raw?.homeTeam);
-        const awayTeam = text(raw?.awayTeam);
-        if (!league || !homeTeam || !awayTeam) {
-          throw importError(`${label}: league, homeTeam and awayTeam are required`);
-        }
+            const league = text(raw?.league);
+            const homeTeam = text(raw?.homeTeam);
+            const awayTeam = text(raw?.awayTeam);
+            if (!league || !homeTeam || !awayTeam) {
+              throw importError(`${label}: league, homeTeam and awayTeam are required`);
+            }
 
-        const kickoff = new Date(String(raw?.kickoff ?? ''));
-        if (Number.isNaN(kickoff.getTime())) throw importError(`${label}: invalid kickoff`);
+            const kickoff = new Date(String(raw?.kickoff ?? ''));
+            if (Number.isNaN(kickoff.getTime())) throw importError(`${label}: invalid kickoff`);
 
-        const bodyOddsRaw = cleanMyanmarOddsRaw(raw?.bodyOddsRaw) || null;
-        const goalTotalRaw = cleanMyanmarOddsRaw(raw?.goalTotalRaw) || null;
-        if (!allowMissingOdds && !bodyOddsRaw && !goalTotalRaw) {
-          throw importError(`${label}: enter Myanmar body odds or goal total odds`);
-        }
-        if (bodyOddsRaw && !parseMyanmarOdds(bodyOddsRaw)) {
-          throw importError(`${label}: invalid Myanmar body odds`);
-        }
-        if (goalTotalRaw && !parseMyanmarOdds(goalTotalRaw)) {
-          throw importError(`${label}: invalid Myanmar goal total odds`);
-        }
+            const bodyOddsRaw = cleanMyanmarOddsRaw(raw?.bodyOddsRaw) || null;
+            const goalTotalRaw = cleanMyanmarOddsRaw(raw?.goalTotalRaw) || null;
+            if (!allowMissingOdds && !bodyOddsRaw && !goalTotalRaw) {
+              throw importError(`${label}: enter Myanmar body odds or goal total odds`);
+            }
+            if (bodyOddsRaw && !parseMyanmarOdds(bodyOddsRaw)) {
+              throw importError(`${label}: invalid Myanmar body odds`);
+            }
+            if (goalTotalRaw && !parseMyanmarOdds(goalTotalRaw)) {
+              throw importError(`${label}: invalid Myanmar goal total odds`);
+            }
 
-        const favoriteSide =
-          raw?.favoriteSide === 'AWAY' ? 'AWAY' : raw?.favoriteSide === 'HOME' ? 'HOME' : undefined;
-        const bodySelection =
-          raw?.bodySelection === 'AWAY'
-            ? 'AWAY'
-            : raw?.bodySelection === 'HOME'
-              ? 'HOME'
-              : favoriteSide ?? 'HOME';
-        const goalTotalSide = raw?.goalTotalSide === 'UNDER' ? 'UNDER' : 'OVER';
+            const favoriteSide =
+              raw?.favoriteSide === 'AWAY' ? 'AWAY' : raw?.favoriteSide === 'HOME' ? 'HOME' : undefined;
+            const bodySelection =
+              raw?.bodySelection === 'AWAY'
+                ? 'AWAY'
+                : raw?.bodySelection === 'HOME'
+                  ? 'HOME'
+                  : favoriteSide ?? 'HOME';
+            const goalTotalSide = raw?.goalTotalSide === 'UNDER' ? 'UNDER' : 'OVER';
 
-        const draft = await generatePredictionDraft({
-          league,
-          homeTeam,
-          awayTeam,
-          kickoff: kickoff.toISOString(),
-          bodyOddsRaw: bodyOddsRaw ?? undefined,
-          favoriteSide,
-          bodySelection: bodyOddsRaw ? bodySelection : undefined,
-          goalTotalRaw: goalTotalRaw ?? undefined,
-          goalTotalSide: goalTotalRaw ? goalTotalSide : undefined,
-        });
-
-        // No body line available: never publish a handicap pick without one.
-        const tipType =
-          draft.tipType === 'ASIAN_HANDICAP' && !bodyOddsRaw ? 'HOME_WIN' : draft.tipType;
-
-        prepared.push(
-          preparePublishItem(
-            {
+            const draft = await generatePredictionDraft({
               league,
               homeTeam,
               awayTeam,
               kickoff: kickoff.toISOString(),
-              tipType,
-              tip: draft.tip,
-              confidence: draft.confidence,
-              analysis: draft.analysis,
-              predictedScore: draft.predictedScore,
-              recommendedPick: draft.recommendedPick,
-              isFree: false,
               bodyOddsRaw: bodyOddsRaw ?? undefined,
+              favoriteSide,
               bodySelection: bodyOddsRaw ? bodySelection : undefined,
               goalTotalRaw: goalTotalRaw ?? undefined,
               goalTotalSide: goalTotalRaw ? goalTotalSide : undefined,
-            },
-            index
-          )
+            });
+
+            // No body line available: never publish a handicap pick without one.
+            const tipType =
+              draft.tipType === 'ASIAN_HANDICAP' && !bodyOddsRaw ? 'HOME_WIN' : draft.tipType;
+
+            return preparePublishItem(
+              {
+                league,
+                homeTeam,
+                awayTeam,
+                kickoff: kickoff.toISOString(),
+                tipType,
+                tip: draft.tip,
+                confidence: draft.confidence,
+                analysis: draft.analysis,
+                predictedScore: draft.predictedScore,
+                recommendedPick: draft.recommendedPick,
+                isFree: false,
+                bodyOddsRaw: bodyOddsRaw ?? undefined,
+                bodySelection: bodyOddsRaw ? bodySelection : undefined,
+                goalTotalRaw: goalTotalRaw ?? undefined,
+                goalTotalSide: goalTotalRaw ? goalTotalSide : undefined,
+              },
+              index
+            );
+          })
         );
+        prepared.push(...chunkPrepared);
+
+        if (start + ANALYSIS_CHUNK_SIZE < items.length) await sleep(1500);
       }
     } catch (err) {
       const status = (err as ApiError).status === 400 ? 400 : 502;
