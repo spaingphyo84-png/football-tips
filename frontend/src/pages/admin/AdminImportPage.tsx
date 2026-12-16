@@ -45,7 +45,7 @@ function SourceNote({ meta }: { meta: SourceMeta | null }) {
   );
 }
 
-type BulkRow = ImportedDraftMatch & { id: string; selected: boolean };
+type BulkRow = ImportedDraftMatch & { id: string; selected: boolean; isFree: boolean };
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -101,12 +101,18 @@ function BulkImportPanel() {
       return { matches: allMatches, provider, usedFallback: false, notes } as ImportExtractionResult;
     },
     onSuccess: (data) => {
+      const ranked = [...data.matches]
+        .map((match, index) => ({ match, index }))
+        .sort((a, b) => (b.match.confidence ?? 0) - (a.match.confidence ?? 0));
+      const topCount = ranked.length <= 1 ? 1 : Math.min(ranked.length >= 6 ? 3 : 2, ranked.length - 1);
+      const vipIndexSet = new Set(ranked.slice(0, topCount).map((entry) => entry.index));
       setRows(
-        data.matches.map((match) => ({
+        data.matches.map((match, index) => ({
           ...match,
           id: nextRowId(),
           kickoff: formatDateTimeLocal(match.kickoff),
           selected: true,
+          isFree: !vipIndexSet.has(index),
         }))
       );
       setMeta({ provider: data.provider, usedFallback: data.usedFallback, notes: data.notes });
@@ -195,14 +201,14 @@ function BulkImportPanel() {
           analysis: row.analysis,
           predictedScore: row.predictedScore ?? '',
           recommendedPick: row.recommendedPick ?? '',
-          isFree: false,
+          isFree: row.isFree,
           bodyOddsRaw: bodyOddsRaw ?? '',
           bodySelection: bodyOddsRaw ? row.bodySelection ?? '' : '',
           goalTotalRaw: goalTotalRaw ?? '',
           goalTotalSide: goalTotalRaw ? row.goalTotalSide ?? '' : '',
         };
       });
-      return api.post<{ count: number }>('/api/predictions/import/publish', { items });
+      return api.post<{ count: number }>('/api/predictions/import/publish', { items, manualTiering: true });
     },
     onSuccess: (data) => {
       setMessage(t('import.bulk.published', { count: data.count }));
@@ -341,35 +347,37 @@ function BulkImportPanel() {
 
           <SourceNote meta={meta} />
 
-          <div className="card overflow-x-auto md:overflow-visible">
-            <table className="table-stack w-full text-sm">
-              <thead className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                <tr>
-                  <th className="px-3 py-3 font-semibold">
-                    <input
-                      type="checkbox"
-                      className="h-4 w-4"
-                      checked={allSelected}
-                      onChange={(event) =>
-                        setRows((current) =>
-                          current.map((row) => ({ ...row, selected: event.target.checked }))
-                        )
-                      }
-                    />
-                  </th>
-                  <th className="px-3 py-3 font-semibold">League</th>
-                  <th className="px-3 py-3 font-semibold">Home</th>
-                  <th className="px-3 py-3 font-semibold">Away</th>
-                  <th className="px-3 py-3 font-semibold">Kickoff</th>
-                  <th className="px-3 py-3 font-semibold">{t('import.fixtures.body')}</th>
-                  <th className="px-3 py-3 font-semibold">{t('import.fixtures.goal')}</th>
-                  <th className="px-3 py-3 font-semibold">Tip type</th>
-                  <th className="px-3 py-3 font-semibold">Tip</th>
-                  <th className="px-3 py-3 font-semibold">Score</th>
-                  <th className="px-3 py-3 font-semibold">Conf.</th>
-                  <th className="px-3 py-3 font-semibold">Analysis</th>
-                </tr>
-              </thead>
+              <div className="card overflow-x-auto md:overflow-visible">
+                <table className="table-stack w-full text-sm">
+                  <thead className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                    <tr>
+                      <th className="px-3 py-3 font-semibold">
+                        <input
+                          type="checkbox"
+                          className="h-4 w-4"
+                          checked={allSelected}
+                          onChange={(event) =>
+                            setRows((current) =>
+                              current.map((row) => ({ ...row, selected: event.target.checked }))
+                            )
+                          }
+                        />
+                      </th>
+                      <th className="px-3 py-3 font-semibold">League</th>
+                      <th className="px-3 py-3 font-semibold">Home</th>
+                      <th className="px-3 py-3 font-semibold">Away</th>
+                      <th className="px-3 py-3 font-semibold">Kickoff</th>
+                      <th className="px-3 py-3 font-semibold">{t('import.fixtures.body')}</th>
+                      <th className="px-3 py-3 font-semibold">{t('import.fixtures.goal')}</th>
+                      <th className="px-3 py-3 font-semibold">Tip type</th>
+                      <th className="px-3 py-3 font-semibold">Tip</th>
+                      <th className="px-3 py-3 font-semibold">Tier</th>
+                      <th className="px-3 py-3 font-semibold">Score</th>
+                      <th className="px-3 py-3 font-semibold">Conf.</th>
+                      <th className="px-3 py-3 font-semibold">Analysis</th>
+                      <th className="px-3 py-3 font-semibold">Remove</th>
+                    </tr>
+                  </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {rows.map((row) => (
                   <tr key={row.id} className="align-top">
@@ -482,6 +490,16 @@ function BulkImportPanel() {
                         onChange={(event) => updateRow(row.id, { tip: event.target.value })}
                       />
                     </td>
+                    <td data-label="Tier" className="px-3 py-2">
+                      <select
+                        className="input min-w-[6rem] py-1 text-xs"
+                        value={row.isFree ? 'FREE' : 'VIP'}
+                        onChange={(event) => updateRow(row.id, { isFree: event.target.value === 'FREE' })}
+                      >
+                        <option value="VIP">VIP</option>
+                        <option value="FREE">FREE</option>
+                      </select>
+                    </td>
                     <td data-label="Score" className="px-3 py-2">
                       <input
                         className="input w-20 py-1 text-xs"
@@ -511,6 +529,15 @@ function BulkImportPanel() {
                         value={row.analysis}
                         onChange={(event) => updateRow(row.id, { analysis: event.target.value })}
                       />
+                    </td>
+                    <td data-label="Remove" className="px-3 py-2">
+                      <button
+                        type="button"
+                        className="btn btn-ghost min-h-[32px] px-2 py-1 text-xs text-rose-600 dark:text-rose-400"
+                        onClick={() => setRows((current) => current.filter((r) => r.id !== row.id))}
+                      >
+                        Remove
+                      </button>
                     </td>
                   </tr>
                 ))}

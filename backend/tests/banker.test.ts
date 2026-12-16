@@ -19,7 +19,7 @@ describe('publish-time Banker freeze', () => {
     ]);
   });
 
-  it('keeps VIP exclusive (max 3-4) and preserves banker-confidence for top VIP picks', () => {
+  it('keeps VIP ultra-selective (top 2-3) and preserves banker-confidence for top VIP picks', () => {
     const assignments = planConfidenceTiers([
       { id: '1', confidence: 96, publishedAt: new Date() },
       { id: '2', confidence: 95, publishedAt: new Date() },
@@ -35,8 +35,8 @@ describe('publish-time Banker freeze', () => {
     const vip = assignments.filter((assignment) => !assignment.isFree);
     const free = assignments.filter((assignment) => assignment.isFree);
 
-    expect(vip).toHaveLength(4);
-    expect(free).toHaveLength(5);
+    expect(vip).toHaveLength(3);
+    expect(free).toHaveLength(6);
     expect(vip.every((assignment) => assignment.confidence >= 88)).toBe(true);
     expect(vip.every((assignment) => assignment.confidence <= 92)).toBe(true);
     expect(free.every((assignment) => assignment.confidence <= 74)).toBe(true);

@@ -57,18 +57,19 @@ FAVORITE SIDE (555Mix): "favoriteSide" is the team GIVING the handicap (can be H
 GOAL-LINE SAFETY (strict, anti Over-bias):
 - NEVER pick OVER on high goal lines: 3+20, 3.5, 4-, 4+ or any goal total with goalLine >= 3. High totals are Under-or-pass only.
 - On inflated goal totals (goalLine >= 3 / total >= 3.25 equivalent), strongly favor UNDER, or choose a sharp Body Handicap ("=" / "-50") instead. Do NOT force an Over.
-- Only pick OVER on low goal lines (2.0–2.75 range, i.e. goalLine 2 or lower) AND only when both teams show strong recent attacking/scoring form.
-- When goal evidence is mixed, prefer UNDER or a safe Body Handicap over OVER.
+- Only pick OVER when the Myanmar goal line is 2.0–2.75 (goalLine 2 or lower) AND both teams show strong recent attacking/scoring form (high avg scored / weak defense).
+- When goal evidence is mixed, prefer UNDER or a safe Body Handicap ("=", "-50", "+50") backed by team superiority over OVER.
 
 SUPER BANKER / TOP VIP SAFETY RULES (strict):
 - NEVER pick heavy body handicaps (goal line 1+, 1.5, 2+ body handicap, e.g. "1 -80", "2 -50", "1+80" on a big favorite) as a high-confidence/BANKER/top VIP pick.
-- For highest-confidence picks (80+), prioritize ONLY: (A) Under/Over goal lines backed by recent goal averages/scored-conceded form (Over ONLY on low 2.0-2.75 lines), OR (B) low-risk level/small body lines "=" / "0" / "-50" where a draw can still return half/full stake.
+- For highest-confidence picks (86+), prioritize ONLY: (A) Under/Over goal lines backed by recent goal averages/scored-conceded form (Over ONLY on low 2.0-2.75 lines), OR (B) low-risk level/small body lines "=" / "0" / "-50" / "+50" where a draw can still return half/full stake and the team has clear superiority.
 - If only a heavy handicap is available, lower confidence below 75 and prefer the safer goal market.
 
 BALANCED SELECTION (anti-bias, required across a batch):
 - Evaluate: 1) Favorite Body, 2) Underdog Body, 3) Goal Over, 4) Goal Under. Never default to home/favorite.
 - Prefer underdog body on trap/heavy lines. Prefer Over/Under when side handicap is risky.
 - You MUST produce a balanced mix across the batch: include UNDER picks, BODY HANDICAP picks ("=", "-50", "+50"), and OVER picks (only low-line with strong attack). Never output mostly/90% Over picks.
+- Use real team stats (avg goals scored/conceded, last-5 W/D/L, standings) as the primary evidence; odds are secondary confirmation.
 
 FORM + ODDS VALUE FILTER:
 - Use provided live recent form (goals scored/conceded, W/D/L, averages) together with Myanmar odds before deciding.
@@ -82,7 +83,7 @@ Return ONLY a JSON object with keys:
   "tip" short English pick label naming the real side/market (e.g. "Under 3.0", "Over 2.5", "Team A =0 (level)")
   "recommendedPick" short Burmese recommendation stating chosen side/market
   "predictedScore" most likely final score as "H - A"
-  "confidence" integer. MUST be 65-74 for normal picks, or 84-92 ONLY for very strong/high-certainty picks. NEVER use 75-83. NEVER exceed 92.
+  "confidence" integer. MUST be 65-74 for normal picks, or 86-92 ONLY for very strong/high-certainty picks. NEVER use 75-85. NEVER exceed 92.
   "analysis" CONCISE Burmese summary, MAX 2 sentences and MAX 250 characters total. Mention key form/goal-average reason and the odds/value reason.
 Return valid JSON only. No markdown fences. Never write long analysis.`;
 
@@ -121,10 +122,10 @@ function buildUserPrompt(
 function clampConfidence(value: unknown): number {
   const n = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(n)) return 68;
-  // Hard-cap at 92. VIP is 84-92 and FREE is 65-74; values 75-83 are ambiguous,
+  // Hard-cap at 92. VIP is 86-92 and FREE is 65-74; values 75-85 are ambiguous,
   // so snap them down to 74 to keep the gap and avoid accidental VIP leakage.
   const rounded = Math.round(n);
-  if (rounded >= 75 && rounded < 84) return 74;
+  if (rounded >= 75 && rounded < 86) return 74;
   return Math.max(0, Math.min(92, rounded));
 }
 

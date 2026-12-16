@@ -277,8 +277,14 @@ const AUTO_SKIP_CONFIDENCE = 72;
 
 const FREE_CONFIDENCE_MIN = 65;
 const FREE_CONFIDENCE_MAX = 74;
-const VIP_CONFIDENCE_MIN = 80;
+const VIP_CONFIDENCE_MIN = 86;
 const VIP_CONFIDENCE_MAX = 92;
+
+function rankedVipCount(totalVip: number): number {
+  if (totalVip <= 0) return 0;
+  if (totalVip <= 3) return totalVip;
+  return Math.min(3, totalVip);
+}
 
 function shapeConfidenceForTier(confidence: number, tier: 'FREE' | 'VIP'): number {
   const safe = Number.isFinite(confidence) ? Math.round(confidence) : tier === 'VIP' ? 84 : 70;
@@ -295,9 +301,10 @@ function footballDayMatchKey(homeTeam: string, awayTeam: string, kickoff: Date |
 
 async function createPreparedBatch(
   items: PreparedImportItem[],
-  options: { autoGate?: boolean; skipBelowConfidence?: number } = {}
+  options: { autoGate?: boolean; skipBelowConfidence?: number; manualTiering?: boolean } = {}
 ): Promise<any[]> {
   const autoGate = options.autoGate !== false;
+  const manualTiering = options.manualTiering === true;
   return prisma.$transaction(async (tx) => {
     const saved = new Map<string, any>();
     const newPredictionIds = new Set<string>();
@@ -364,7 +371,7 @@ async function createPreparedBatch(
                 where: { id: existingPrediction.id },
                 data: {
                   ...item.prediction,
-                  isFree: autoGate ? true : item.prediction.isFree,
+                  isFree: autoGate && !manualTiering ? true : item.prediction.isFree,
                   isSkipped,
                   matchId: match.id,
                 },
@@ -375,7 +382,7 @@ async function createPreparedBatch(
         prediction = await tx.prediction.create({
           data: {
             ...item.prediction,
-            isFree: autoGate ? true : item.prediction.isFree,
+            isFree: autoGate && !manualTiering ? true : item.prediction.isFree,
             isSkipped,
             matchId: match.id,
           },
@@ -387,7 +394,7 @@ async function createPreparedBatch(
     }
 
     const created = [...saved.values()];
-    if (autoGate) {
+    if (autoGate && !manualTiering) {
       // Skipped (risky) picks stay unpublished and must not consume a slot.
       const published = created.filter((prediction) => !prediction.isSkipped);
       const assignments = planConfidenceTiers(
@@ -408,6 +415,38 @@ async function createPreparedBatch(
           prediction.isFree = assignment.isFree;
           prediction.confidence = assignment.confidence;
         }
+      }
+    }
+
+    // For manual admin preview publishing, enforce tier confidence ranges based
+    // on the admin's chosen VIP/FREE flags, while keeping VIP exclusive.
+    if (autoGate && manualTiering) {
+      const published = created.filter((prediction) => !prediction.isSkipped);
+      const vip = published
+        .filter((prediction) => !prediction.isFree)
+        .sort((a, b) => b.confidence - a.confidence || String(a.id).localeCompare(String(b.id)));
+      const free = published
+        .filter((prediction) => prediction.isFree)
+        .sort((a, b) => b.confidence - a.confidence || String(a.id).localeCompare(String(b.id)));
+
+      const desiredVipMax = rankedVipCount(vip.length);
+      const cappedVip = vip.slice(0, desiredVipMax);
+      const overflowVip = vip.slice(desiredVipMax);
+      const finalFree = [...free, ...overflowVip];
+
+      for (let i = 0; i < cappedVip.length; i += 1) {
+        const prediction = cappedVip[i];
+        const confidence = shapeConfidenceForTier(prediction.confidence, 'VIP');
+        await tx.prediction.update({ where: { id: prediction.id }, data: { isFree: false, confidence } });
+        prediction.isFree = false;
+        prediction.confidence = confidence;
+      }
+      for (let i = 0; i < finalFree.length; i += 1) {
+        const prediction = finalFree[i];
+        const confidence = shapeConfidenceForTier(prediction.confidence, 'FREE');
+        await tx.prediction.update({ where: { id: prediction.id }, data: { isFree: true, confidence } });
+        prediction.isFree = true;
+        prediction.confidence = confidence;
       }
     }
 
@@ -768,6 +807,7 @@ predictionsRouter.post(
       res.status(400).json({ error: 'Publish at most 100 matches at a time' });
       return;
     }
+    const manualTiering = req.body?.manualTiering === true;
 
     let prepared: PreparedImportItem[];
     try {
@@ -778,7 +818,7 @@ predictionsRouter.post(
     }
 
     try {
-      const created = await createPreparedBatch(prepared);
+      const created = await createPreparedBatch(prepared, { manualTiering });
       void broadcastFreePicks(created);
       res.status(201).json({
         predictions: created.map((prediction) => serializePrediction(prediction, true)),

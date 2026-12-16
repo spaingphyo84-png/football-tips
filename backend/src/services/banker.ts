@@ -1,6 +1,6 @@
 const FREE_CONFIDENCE_MIN = 65;
 const FREE_CONFIDENCE_MAX = 74;
-const VIP_CONFIDENCE_MIN = 84;
+const VIP_CONFIDENCE_MIN = 86;
 const VIP_CONFIDENCE_MAX = 92;
 
 /**
@@ -46,7 +46,7 @@ function spreadConfidence(index: number, total: number, min: number, max: number
  * Strict confidence tiering for the current Football Day cycle.
  *
  * - Every pick is ranked by confidence DESC before anything else.
- * - VIP is limited to the top 3-4 highest-confidence picks only (84-92).
+ * - VIP is ultra-selective: only the top 2-3 highest-confidence picks (86-92).
  * - All remaining picks are FREE and always capped below 75 (65-74).
  * - This keeps VIP exclusive and high-accuracy.
  */
@@ -56,7 +56,7 @@ export function planConfidenceTiers(candidates: TierCandidate[]): TierAssignment
   const ranked = [...candidates].sort((a, b) => b.confidence - a.confidence);
   if (!ranked.length) return [];
 
-  const desiredVip = ranked.length >= 8 ? 4 : 3;
+  const desiredVip = ranked.length >= 4 ? 3 : 2;
   const vipCount = ranked.length <= 1 ? 1 : Math.min(desiredVip, ranked.length);
   // Always keep at least 1 free pick when there is more than 1 match.
   const safeVipCount = ranked.length > 1 ? Math.min(vipCount, ranked.length - 1) : vipCount;
