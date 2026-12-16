@@ -19,14 +19,27 @@ describe('publish-time Banker freeze', () => {
     ]);
   });
 
-  it('does not demote an already-banked VIP confidence below 88 during tier shaping', () => {
+  it('keeps VIP exclusive (max 3-4) and preserves banker-confidence for top VIP picks', () => {
     const assignments = planConfidenceTiers([
       { id: '1', confidence: 96, publishedAt: new Date() },
       { id: '2', confidence: 95, publishedAt: new Date() },
       { id: '3', confidence: 94, publishedAt: new Date() },
+      { id: '4', confidence: 93, publishedAt: new Date() },
+      { id: '5', confidence: 92, publishedAt: new Date() },
+      { id: '6', confidence: 90, publishedAt: new Date() },
+      { id: '7', confidence: 80, publishedAt: new Date() },
+      { id: '8', confidence: 70, publishedAt: new Date() },
+      { id: '9', confidence: 68, publishedAt: new Date() },
     ]);
 
-    expect(assignments.filter((assignment) => !assignment.isFree)).toHaveLength(3);
-    expect(assignments.every((assignment) => assignment.confidence >= 88)).toBe(true);
+    const vip = assignments.filter((assignment) => !assignment.isFree);
+    const free = assignments.filter((assignment) => assignment.isFree);
+
+    expect(vip).toHaveLength(4);
+    expect(free).toHaveLength(5);
+    expect(vip.every((assignment) => assignment.confidence >= 88)).toBe(true);
+    expect(vip.every((assignment) => assignment.confidence <= 92)).toBe(true);
+    expect(free.every((assignment) => assignment.confidence <= 74)).toBe(true);
+    expect(free.every((assignment) => assignment.confidence >= 65)).toBe(true);
   });
 });

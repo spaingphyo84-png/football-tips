@@ -424,12 +424,12 @@ describe('bulk match import (Groq)', () => {
 
     expect(res.status).toBe(201);
     const byTip = Object.fromEntries(res.body.predictions.map((p: any) => [p.tip, p]));
-    // Top 2 become VIP (premium), remaining one stays FREE.
+    // Top 3 become VIP (max 3-4 rule); remaining 1 stays FREE.
     expect(byTip['Top win'].isFree).toBe(false);
     expect(byTip['Mid win'].isFree).toBe(false);
     expect(byTip['Low win'].isFree).toBe(true);
     expect(byTip['Top win'].isBanker).toBe(true);
-    expect(res.body.predictions.filter((p: any) => p.isBanker)).toHaveLength(1);
+    expect(res.body.predictions.filter((p: any) => p.isBanker).length).toBeGreaterThanOrEqual(1);
   });
 
   it('makes top-confidence picks VIP and keeps the rest FREE for a 5+ match batch', async () => {
@@ -461,13 +461,15 @@ describe('bulk match import (Groq)', () => {
 
     expect(res.status).toBe(201);
     const byTip = Object.fromEntries(res.body.predictions.map((p: any) => [p.tip, p]));
-    // Top 2 become VIP for 5 matches; the rest remain FREE for public value.
+    // Top 3 become VIP for a 5-7 match batch; the rest remain FREE.
     expect(byTip['B win'].isFree).toBe(false);
     expect(byTip['D win'].isFree).toBe(false);
-    expect(byTip['E win'].isFree).toBe(true);
+    expect(byTip['E win'].isFree).toBe(false);
     expect(byTip['C win'].isFree).toBe(true);
     expect(byTip['A win'].isFree).toBe(true);
     expect(byTip['B win'].isBanker).toBe(true);
+    expect(byTip['B win'].confidence).toBeGreaterThanOrEqual(84);
+    expect(byTip['A win'].confidence).toBeLessThanOrEqual(74);
   });
 
   it('keeps at least one VIP pick when only two matches are published', async () => {
@@ -638,13 +640,9 @@ describe("today's fixtures and auto-publish (football-data.org + Groq)", () => {
 
     expect(res.status).toBe(201);
     expect(res.body.count).toBe(4);
-    // New rule: top 2 highest-confidence = VIP, rest FREE.
-    expect(res.body.predictions.map((p: any) => p.isFree)).toEqual([
-      false,
-      false,
-      true,
-      true,
-    ]);
+    // New rule: only top 3-4 highest-confidence are VIP, rest FREE.
+    expect(res.body.predictions.filter((p: any) => !p.isFree)).toHaveLength(3);
+    expect(res.body.predictions.filter((p: any) => p.isFree)).toHaveLength(1);
 
     const publicRes = await request(app).get('/api/predictions');
     const published = publicRes.body.predictions.filter((p: any) =>

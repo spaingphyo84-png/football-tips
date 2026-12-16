@@ -54,15 +54,21 @@ Modifiers are stake adjustments at the exact line, NOT Asian quarter shifts.
 
 FAVORITE SIDE (555Mix): "favoriteSide" is the team GIVING the handicap (can be HOME or AWAY). Never assume home is favorite.
 
+GOAL-LINE SAFETY (strict, anti Over-bias):
+- NEVER pick OVER on high goal lines: 3+20, 3.5, 4-, 4+ or any goal total with goalLine >= 3. High totals are Under-or-pass only.
+- On inflated goal totals (goalLine >= 3 / total >= 3.25 equivalent), strongly favor UNDER, or choose a sharp Body Handicap ("=" / "-50") instead. Do NOT force an Over.
+- Only pick OVER on low goal lines (2.0–2.75 range, i.e. goalLine 2 or lower) AND only when both teams show strong recent attacking/scoring form.
+- When goal evidence is mixed, prefer UNDER or a safe Body Handicap over OVER.
+
 SUPER BANKER / TOP VIP SAFETY RULES (strict):
 - NEVER pick heavy body handicaps (goal line 1+, 1.5, 2+ body handicap, e.g. "1 -80", "2 -50", "1+80" on a big favorite) as a high-confidence/BANKER/top VIP pick.
-- For highest-confidence picks (80+), prioritize ONLY: (A) Over/Under goal lines backed by recent goal averages/scored-conceded form, OR (B) low-risk level/small body lines "=" / "0" / "-50" where a draw can still return half/full stake.
+- For highest-confidence picks (80+), prioritize ONLY: (A) Under/Over goal lines backed by recent goal averages/scored-conceded form (Over ONLY on low 2.0-2.75 lines), OR (B) low-risk level/small body lines "=" / "0" / "-50" where a draw can still return half/full stake.
 - If only a heavy handicap is available, lower confidence below 75 and prefer the safer goal market.
 
-BALANCED 4-WAY SELECTION (anti-bias):
+BALANCED SELECTION (anti-bias, required across a batch):
 - Evaluate: 1) Favorite Body, 2) Underdog Body, 3) Goal Over, 4) Goal Under. Never default to home/favorite.
 - Prefer underdog body on trap/heavy lines. Prefer Over/Under when side handicap is risky.
-- Mix home/away/underdog/over-under across a batch.
+- You MUST produce a balanced mix across the batch: include UNDER picks, BODY HANDICAP picks ("=", "-50", "+50"), and OVER picks (only low-line with strong attack). Never output mostly/90% Over picks.
 
 FORM + ODDS VALUE FILTER:
 - Use provided live recent form (goals scored/conceded, W/D/L, averages) together with Myanmar odds before deciding.
@@ -73,10 +79,10 @@ TRAP PENALTY: suspicious trap lines score BELOW 70 unless handicap direction, li
 
 Return ONLY a JSON object with keys:
   "tipType" one of ${TIP_TYPES.join(', ')}
-  "tip" short English pick label naming the real side/market (e.g. "Under 2.5", "Over 2.5", "Team A =0 (level)")
+  "tip" short English pick label naming the real side/market (e.g. "Under 3.0", "Over 2.5", "Team A =0 (level)")
   "recommendedPick" short Burmese recommendation stating chosen side/market
   "predictedScore" most likely final score as "H - A"
-  "confidence" integer. MUST be 65-74 for normal picks, or 80-92 ONLY for very strong/high-certainty picks. NEVER use 75-79. NEVER exceed 92.
+  "confidence" integer. MUST be 65-74 for normal picks, or 84-92 ONLY for very strong/high-certainty picks. NEVER use 75-83. NEVER exceed 92.
   "analysis" CONCISE Burmese summary, MAX 2 sentences and MAX 250 characters total. Mention key form/goal-average reason and the odds/value reason.
 Return valid JSON only. No markdown fences. Never write long analysis.`;
 
@@ -106,7 +112,7 @@ function buildUserPrompt(
       : 'Myanmar Goal Total odds: not provided',
     input.homeStats ? `Home team stats/form: ${input.homeStats}` : null,
     input.awayStats ? `Away team stats/form: ${input.awayStats}` : null,
-    'Use the live recent form/goals averages above with the Myanmar odds. Never make a heavy 1+/1.5/2+ body handicap a top-confidence/BANKER pick; for 80+ confidence prefer Over/Under backed by goal averages or low-risk level/= /-50 lines. Pick the safest high-probability angle.',
+    'Use the live recent form/goals averages above with the Myanmar odds. NEVER pick Over on high goal lines (3+20/3.5/4-/4+ or goalLine >= 3): on inflated totals (>=3.25) strongly favor UNDER or a sharp Body Handicap (= / -50). Only pick Over on low 2.0-2.75 lines with strong attacking form. Never make a heavy 1+/1.5/2+ body handicap a top-confidence/BANKER pick. Choose a balanced market (Under, low-line Over, or Body =/-50/+50) with the safest high-probability angle.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -115,10 +121,10 @@ function buildUserPrompt(
 function clampConfidence(value: unknown): number {
   const n = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(n)) return 68;
-  // Hard-cap at 92. Values 75-79 are ambiguous; snap down to 74 (free-tier max)
-  // so nothing accidentally lands in the forbidden 75-79 gap.
+  // Hard-cap at 92. VIP is 84-92 and FREE is 65-74; values 75-83 are ambiguous,
+  // so snap them down to 74 to keep the gap and avoid accidental VIP leakage.
   const rounded = Math.round(n);
-  if (rounded >= 75 && rounded < 80) return 74;
+  if (rounded >= 75 && rounded < 84) return 74;
   return Math.max(0, Math.min(92, rounded));
 }
 
@@ -145,12 +151,27 @@ function normalizeDraft(
   body: NormalizedMyanmarOdds | null,
   goal: NormalizedMyanmarOdds | null
 ): AiDraft {
-  const tipType = TIP_TYPES.includes(raw?.tipType) ? raw.tipType : 'HOME_WIN';
-  const tip = typeof raw?.tip === 'string' && raw.tip.trim() ? raw.tip.trim() : 'Home win';
+  let tipType = TIP_TYPES.includes(raw?.tipType) ? raw.tipType : 'HOME_WIN';
+  let tip = typeof raw?.tip === 'string' && raw.tip.trim() ? raw.tip.trim() : 'Home win';
+  let confidence = clampConfidence(raw?.confidence);
+
+  // Hard safety: never allow OVER on inflated/high goal lines (>= 3.0 line).
+  // This prevents model over-bias on 3+20/3.5/4-/4+ markets.
+  if (tipType === 'OVER' && goal && goal.goalLine >= 3) {
+    tipType = 'UNDER';
+    tip = `Under ${goal.goalLine}`;
+    confidence = Math.min(confidence, 74);
+  }
+
+  // High-confidence picks must not be heavy body handicaps (line >= 1).
+  if (tipType === 'ASIAN_HANDICAP' && body && body.goalLine >= 1 && confidence >= 80) {
+    confidence = 74;
+  }
+
   return {
     tipType,
     tip,
-    confidence: clampConfidence(raw?.confidence),
+    confidence,
     analysis: trimAnalysis(
       raw?.analysis,
       'Myanmar odds အပေါ် အခြေခံ၍ တန်ဖိုးရှိသော ရွေးချယ်မှုဖြစ်သည်။'

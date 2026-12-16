@@ -1,6 +1,6 @@
 const FREE_CONFIDENCE_MIN = 65;
 const FREE_CONFIDENCE_MAX = 74;
-const VIP_CONFIDENCE_MIN = 80;
+const VIP_CONFIDENCE_MIN = 84;
 const VIP_CONFIDENCE_MAX = 92;
 
 /**
@@ -46,10 +46,9 @@ function spreadConfidence(index: number, total: number, min: number, max: number
  * Strict confidence tiering for the current Football Day cycle.
  *
  * - Every pick is ranked by confidence DESC before anything else.
- * - All high-confidence picks (80-92) are VIP-only.
- * - Free picks are always capped below 75 (65-74).
- * - When no pick reaches 80, the strongest picks are promoted to VIP so the
- *   premium feed (and daily Banker Picks) still exists.
+ * - VIP is limited to the top 3-4 highest-confidence picks only (84-92).
+ * - All remaining picks are FREE and always capped below 75 (65-74).
+ * - This keeps VIP exclusive and high-accuracy.
  */
 export function planConfidenceTiers(candidates: TierCandidate[]): TierAssignment[] {
   // Stable sort keeps the original batch order for equal confidences while
@@ -57,24 +56,12 @@ export function planConfidenceTiers(candidates: TierCandidate[]): TierAssignment
   const ranked = [...candidates].sort((a, b) => b.confidence - a.confidence);
   if (!ranked.length) return [];
 
-  const high = ranked.filter((candidate) => candidate.confidence >= VIP_CONFIDENCE_MIN);
-  let vip: TierCandidate[];
-  let free: TierCandidate[];
-
-  if (high.length > 0) {
-    vip = high;
-    free = ranked.filter((candidate) => candidate.confidence < VIP_CONFIDENCE_MIN);
-    // Tiny all-high batches still keep one public sample. It is capped to the
-    // FREE range so no 75%+ pick is ever visible outside VIP.
-    if (free.length === 0 && ranked.length === 2) {
-      const demoted = vip.pop();
-      if (demoted) free = [demoted];
-    }
-  } else {
-    const vipCount = ranked.length === 1 ? 1 : Math.min(2, ranked.length - 1);
-    vip = ranked.slice(0, vipCount);
-    free = ranked.slice(vipCount);
-  }
+  const desiredVip = ranked.length >= 8 ? 4 : 3;
+  const vipCount = ranked.length <= 1 ? 1 : Math.min(desiredVip, ranked.length);
+  // Always keep at least 1 free pick when there is more than 1 match.
+  const safeVipCount = ranked.length > 1 ? Math.min(vipCount, ranked.length - 1) : vipCount;
+  const vip = ranked.slice(0, safeVipCount);
+  const free = ranked.slice(safeVipCount);
 
   const assignments: TierAssignment[] = [];
   vip.forEach((candidate, index) => {
