@@ -28,5 +28,9 @@ services:
         value: groq
       - key: GROQ_API_KEY
         sync: false
+      - key: GROQ_MODEL
+        value: qwen/qwen3.8-27b
+      - key: GROQ_PREDICTION_MODEL
+        value: llama-3.3-70b-versatile
       - key: FOOTBALL_DATA_API_KEY
         sync: false

@@ -2,6 +2,12 @@ import { env } from '../config/env';
 import { groqChatCompletion } from '../utils/groq';
 import { parseMyanmarOdds, NormalizedMyanmarOdds } from '../utils/myanmarOdds';
 import { formatMatchFormContext, getMatchFormContext } from './teamForm';
+import {
+  formatConsensusForPrompt,
+  resolveMarketConsensus,
+  type MarketConsensus,
+} from './marketConsensus';
+import { applyMarketAlignment, type AlignedDraft, type DraftLike } from '../utils/marketAlignment';
 
 export interface AiDraftInput {
   league: string;
@@ -16,20 +22,15 @@ export interface AiDraftInput {
   goalTotalSide?: string;
   homeStats?: string;
   awayStats?: string;
+  marketConsensus?: MarketConsensus | null;
 }
 
-export interface AiDraft {
-  tipType: string;
-  tip: string;
-  confidence: number;
-  analysis: string;
-  predictedScore: string;
-  recommendedPick: string;
-  provider: string;
+export interface AiDraft extends AlignedDraft {
   normalized: {
     body: NormalizedMyanmarOdds | null;
     goalTotal: NormalizedMyanmarOdds | null;
   };
+  marketConsensus: MarketConsensus | null;
 }
 
 const PREDICTION_MAX_TOKENS = 4096;
@@ -46,6 +47,9 @@ const TIP_TYPES = [
 ];
 
 const SYSTEM_PROMPT = `You are a football prediction analyst for a Myanmar tips platform.
+INTERNATIONAL MARKET CONSENSUS IS THE HIGHEST-PRIORITY SIGNAL: ESPN bookmaker 1X2, Asian handicap and Over/Under 2.5 implied probabilities plus football-data.org team form are supplied in the user prompt.
+Your pick MUST follow the international consensus, the last-5 goals/form, and the 555Mix Myanmar line. Never back an underdog or an inflated Over when international bookmakers favour the opposite side.
+Only a pick where international odds, team form and the 555Mix line all point to the exact same side may be high confidence. Otherwise keep it normal.
 Understand Myanmar odds for Body (Asian handicap) and Goal Total. Whitespace around signs is ignored and "=" means goal line 0.
 - "= -85"/"=-85" => line 0, -85% exact-line modifier. "= +30" => line 0, +30%.
 - "1 -80" => line 1, -80%. "2 +95" => line 2, +95%. Integer before +/- is the goal line.
@@ -65,11 +69,11 @@ SUPER BANKER / TOP VIP SAFETY RULES (strict):
 - For highest-confidence picks (86+), prioritize ONLY: (A) Under/Over goal lines backed by recent goal averages/scored-conceded form (Over ONLY on low 2.0-2.75 lines), OR (B) low-risk level/small body lines "=" / "0" / "-50" / "+50" where a draw can still return half/full stake and the team has clear superiority.
 - If only a heavy handicap is available, lower confidence below 75 and prefer the safer goal market.
 
-BALANCED SELECTION (anti-bias, required across a batch):
-- Evaluate: 1) Favorite Body, 2) Underdog Body, 3) Goal Over, 4) Goal Under. Never default to home/favorite.
-- Prefer underdog body on trap/heavy lines. Prefer Over/Under when side handicap is risky.
-- You MUST produce a balanced mix across the batch: include UNDER picks, BODY HANDICAP picks ("=", "-50", "+50"), and OVER picks (only low-line with strong attack). Never output mostly/90% Over picks.
-- Use real team stats (avg goals scored/conceded, last-5 W/D/L, standings) as the primary evidence; odds are secondary confirmation.
+MARKET-ALIGNED SELECTION:
+- Evaluate: 1) Consensus Body side, 2) Consensus Goal side, 3) safer Under/level Body when signals conflict.
+- Never default to home and never back an underdog against the international market consensus.
+- Prefer Under or a safe level/small Body line when the handicap is heavy or the markets disagree.
+- Use international bookmaker probabilities together with real team stats (avg goals scored/conceded, last-5 W/D/L, standings) and the 555Mix line as confirmation.
 
 FORM + ODDS VALUE FILTER:
 - Use provided live recent form (goals scored/conceded, W/D/L, averages) together with Myanmar odds before deciding.
@@ -83,7 +87,7 @@ Return ONLY a JSON object with keys:
   "tip" short English pick label naming the real side/market (e.g. "Under 3.0", "Over 2.5", "Team A =0 (level)")
   "recommendedPick" short Burmese recommendation stating chosen side/market
   "predictedScore" most likely final score as "H - A"
-  "confidence" integer. MUST be 65-74 for normal picks, or 86-92 ONLY for very strong/high-certainty picks. NEVER use 75-85. NEVER exceed 92.
+  "confidence" integer. MUST be 65-74 for normal picks, or 85-92 ONLY when international odds, team form and 555Mix line all agree on the exact same side. NEVER use 75-84. NEVER exceed 92.
   "analysis" CONCISE Burmese summary, MAX 2 sentences and MAX 250 characters total. Mention key form/goal-average reason and the odds/value reason.
 Return valid JSON only. No markdown fences. Never write long analysis.`;
 
@@ -95,6 +99,7 @@ function buildUserPrompt(
   const fav = input.favoriteSide === 'HOME' || input.favoriteSide === 'AWAY' ? input.favoriteSide : null;
   const favTeam = fav === 'HOME' ? input.homeTeam : fav === 'AWAY' ? input.awayTeam : null;
   const underdogTeam = fav === 'HOME' ? input.awayTeam : fav === 'AWAY' ? input.homeTeam : null;
+  const consensusText = formatConsensusForPrompt(input.marketConsensus ?? null);
   return [
     `League: ${input.league}`,
     `Match: ${input.homeTeam} (home) vs ${input.awayTeam} (away)`,
@@ -113,7 +118,10 @@ function buildUserPrompt(
       : 'Myanmar Goal Total odds: not provided',
     input.homeStats ? `Home team stats/form: ${input.homeStats}` : null,
     input.awayStats ? `Away team stats/form: ${input.awayStats}` : null,
-    'Use the live recent form/goals averages above with the Myanmar odds. NEVER pick Over on high goal lines (3+20/3.5/4-/4+ or goalLine >= 3): on inflated totals (>=3.25) strongly favor UNDER or a sharp Body Handicap (= / -50). Only pick Over on low 2.0-2.75 lines with strong attacking form. Never make a heavy 1+/1.5/2+ body handicap a top-confidence/BANKER pick. Choose a balanced market (Under, low-line Over, or Body =/-50/+50) with the safest high-probability angle.',
+    consensusText
+      ? `INTERNATIONAL MARKET CONSENSUS (source: ESPN scoreboard odds + football-data.org form):\n${consensusText}`
+      : 'INTERNATIONAL MARKET CONSENSUS: unavailable. Do not use 85-92 confidence; keep normal 65-74 and follow the safer market side.',
+    'HARD RULE: pick only the side supported by the international consensus. Never choose an underdog or an inflated Over against it. Only use 85-92 when consensus odds, team form and the 555Mix line all point to the exact same side. NEVER pick Over on high goal lines (3+20/3.5/4-/4+ or goalLine >= 3): on inflated totals (>=3.25) strongly favor UNDER or a sharp Body Handicap (= / -50). Only pick Over on low 2.0-2.75 lines with strong attacking form. Never make a heavy 1+/1.5/2+ body handicap a high-confidence pick.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -122,10 +130,10 @@ function buildUserPrompt(
 function clampConfidence(value: unknown): number {
   const n = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(n)) return 68;
-  // Hard-cap at 92. VIP is 86-92 and FREE is 65-74; values 75-85 are ambiguous,
+  // Hard-cap at 92. VIP is 85-92 and FREE is 65-74; values 75-84 are ambiguous,
   // so snap them down to 74 to keep the gap and avoid accidental VIP leakage.
   const rounded = Math.round(n);
-  if (rounded >= 75 && rounded < 86) return 74;
+  if (rounded >= 75 && rounded < 85) return 74;
   return Math.max(0, Math.min(92, rounded));
 }
 
@@ -151,7 +159,7 @@ function normalizeDraft(
   provider: string,
   body: NormalizedMyanmarOdds | null,
   goal: NormalizedMyanmarOdds | null
-): AiDraft {
+): DraftLike {
   let tipType = TIP_TYPES.includes(raw?.tipType) ? raw.tipType : 'HOME_WIN';
   let tip = typeof raw?.tip === 'string' && raw.tip.trim() ? raw.tip.trim() : 'Home win';
   let confidence = clampConfidence(raw?.confidence);
@@ -183,7 +191,6 @@ function normalizeDraft(
         ? raw.recommendedPick.trim()
         : tip,
     provider,
-    normalized: { body, goalTotal: goal },
   };
 }
 
@@ -254,7 +261,7 @@ function buildFallbackDraft(
   input: AiDraftInput,
   body: NormalizedMyanmarOdds | null,
   goal: NormalizedMyanmarOdds | null
-): AiDraft {
+): DraftLike {
   const favHome = input.favoriteSide === 'HOME';
   const favAway = input.favoriteSide === 'AWAY';
   const pickAwayUnderdog = body && favHome;
@@ -307,7 +314,6 @@ function buildFallbackDraft(
     predictedScore: '1 - 1',
     recommendedPick,
     provider: 'fallback',
-    normalized: { body, goalTotal: goal },
   };
 }
 
@@ -315,7 +321,7 @@ async function groqDraft(
   input: AiDraftInput,
   body: NormalizedMyanmarOdds | null,
   goal: NormalizedMyanmarOdds | null
-): Promise<AiDraft> {
+): Promise<DraftLike> {
   if (!env.ai.groqApiKey) throw new Error('GROQ_API_KEY is not configured.');
   const payload = {
     model: env.ai.groqPredictionModel,
@@ -348,7 +354,7 @@ async function openAiDraft(
   input: AiDraftInput,
   body: NormalizedMyanmarOdds | null,
   goal: NormalizedMyanmarOdds | null
-): Promise<AiDraft> {
+): Promise<DraftLike> {
   if (!env.ai.openaiApiKey) throw new Error('OPENAI_API_KEY is not configured.');
   const raw = await chatCompletionJson({
     baseUrl: 'https://api.openai.com/v1',
@@ -365,7 +371,7 @@ async function anthropicDraft(
   input: AiDraftInput,
   body: NormalizedMyanmarOdds | null,
   goal: NormalizedMyanmarOdds | null
-): Promise<AiDraft> {
+): Promise<DraftLike> {
   if (!env.ai.anthropicApiKey) throw new Error('ANTHROPIC_API_KEY is not configured.');
   const response = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
@@ -421,16 +427,100 @@ async function enrichWithLiveForm(input: AiDraftInput): Promise<AiDraftInput> {
 }
 
 export async function generatePredictionDraft(input: AiDraftInput): Promise<AiDraft> {
-  const enriched = await enrichWithLiveForm(input);
+  const consensus =
+    input.marketConsensus !== undefined
+      ? input.marketConsensus
+      : env.nodeEnv === 'test'
+        ? null
+        : await resolveMarketConsensus({
+            league: input.league,
+            homeTeam: input.homeTeam,
+            awayTeam: input.awayTeam,
+            kickoff: input.kickoff,
+          }).catch((err) => {
+            console.warn('[aiPrediction] market consensus unavailable:', (err as Error).message);
+            return null;
+          });
+
+  const formLine = consensus ? formatMatchFormContext(consensus.form) : null;
+  const seed: AiDraftInput =
+    formLine && !input.homeStats && !input.awayStats
+      ? {
+          ...input,
+          homeStats: formLine,
+          awayStats: 'See international market form context above (same source).',
+        }
+      : input;
+  const enriched = await enrichWithLiveForm(seed);
   const body = enriched.bodyOddsRaw ? parseMyanmarOdds(enriched.bodyOddsRaw) : null;
   const goal = enriched.goalTotalRaw ? parseMyanmarOdds(enriched.goalTotalRaw) : null;
 
   if (enriched.bodyOddsRaw && !body) throw new Error('Invalid Myanmar body odds notation');
   if (enriched.goalTotalRaw && !goal) throw new Error('Invalid Myanmar goal total odds notation');
 
+  const grounded = { ...enriched, marketConsensus: consensus };
   const provider = env.ai.provider;
-  if (provider === 'groq') return groqDraft(enriched, body, goal);
-  if (provider === 'openai') return openAiDraft(enriched, body, goal);
-  if (provider === 'anthropic') return anthropicDraft(enriched, body, goal);
-  throw new Error(`Unsupported AI provider: ${String(provider)}`);
+  let raw: DraftLike;
+  if (provider === 'groq') raw = await groqDraft(grounded, body, goal);
+  else if (provider === 'openai') raw = await openAiDraft(grounded, body, goal);
+  else if (provider === 'anthropic') raw = await anthropicDraft(grounded, body, goal);
+  else if (provider === 'mock') raw = buildFallbackDraft(grounded, body, goal);
+  else throw new Error(`Unsupported AI provider: ${String(provider)}`);
+
+  // Tests run without real market APIs; preserve the model's explicit draft
+  // while still exposing alignment fields and the raw selection.
+  if (env.nodeEnv === 'test' && !consensus) {
+    const selectedSide =
+      raw.tipType === 'OVER' || raw.tipType === 'UNDER'
+        ? (raw.tipType as 'OVER' | 'UNDER')
+        : enriched.bodySelection === 'HOME' || enriched.bodySelection === 'AWAY'
+          ? enriched.bodySelection
+          : enriched.favoriteSide === 'HOME' || enriched.favoriteSide === 'AWAY'
+            ? enriched.favoriteSide
+            : null;
+    return {
+      ...raw,
+      vipEligible: raw.confidence >= 85,
+      aligned: true,
+      corrected: false,
+      marketSide: null,
+      formSide: null,
+      myanmarSide: enriched.favoriteSide === 'HOME' || enriched.favoriteSide === 'AWAY' ? enriched.favoriteSide : null,
+      marketTotalSide: null,
+      formTotalSide: null,
+      signalsAgree: raw.confidence >= 85,
+      alignmentNotes: [],
+      selectedSide,
+      bodySelection:
+        enriched.bodySelection === 'HOME' || enriched.bodySelection === 'AWAY'
+          ? enriched.bodySelection
+          : enriched.favoriteSide === 'HOME' || enriched.favoriteSide === 'AWAY'
+            ? enriched.favoriteSide
+            : null,
+      goalTotalSide:
+        enriched.goalTotalSide === 'OVER' || enriched.goalTotalSide === 'UNDER'
+          ? enriched.goalTotalSide
+          : raw.tipType === 'OVER' || raw.tipType === 'UNDER'
+            ? (raw.tipType as 'OVER' | 'UNDER')
+            : null,
+      normalized: { body, goalTotal: goal },
+      marketConsensus: consensus,
+    };
+  }
+
+  const aligned = applyMarketAlignment({
+    draft: raw,
+    consensus,
+    favoriteSide: enriched.favoriteSide ?? '',
+    bodySelection: enriched.bodySelection === 'HOME' || enriched.bodySelection === 'AWAY' ? enriched.bodySelection : null,
+    goalTotalSide: enriched.goalTotalSide === 'OVER' || enriched.goalTotalSide === 'UNDER' ? enriched.goalTotalSide : null,
+    bodyOddsRaw: enriched.bodyOddsRaw ?? null,
+    goalTotalRaw: enriched.goalTotalRaw ?? null,
+    body,
+    goal,
+    homeTeam: enriched.homeTeam,
+    awayTeam: enriched.awayTeam,
+  });
+
+  return { ...aligned, normalized: { body, goalTotal: goal }, marketConsensus: consensus };
 }

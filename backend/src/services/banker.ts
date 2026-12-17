@@ -14,6 +14,7 @@ export interface TierCandidate {
   confidence: number;
   publishedAt: Date;
   resultStatus?: string;
+  vipEligible?: boolean;
 }
 
 export interface TierAssignment {
@@ -46,7 +47,7 @@ function spreadConfidence(index: number, total: number, min: number, max: number
  * Strict confidence tiering for the current Football Day cycle.
  *
  * - Every pick is ranked by confidence DESC before anything else.
- * - VIP is ultra-selective: only the top 2-3 highest-confidence picks (86-92).
+ * - VIP is ultra-selective: only the top 2-3 consensus-aligned picks (86-92).
  * - All remaining picks are FREE and always capped below 75 (65-74).
  * - This keeps VIP exclusive and high-accuracy.
  */
@@ -56,12 +57,15 @@ export function planConfidenceTiers(candidates: TierCandidate[]): TierAssignment
   const ranked = [...candidates].sort((a, b) => b.confidence - a.confidence);
   if (!ranked.length) return [];
 
-  const desiredVip = ranked.length >= 4 ? 3 : 2;
-  const vipCount = ranked.length <= 1 ? 1 : Math.min(desiredVip, ranked.length);
+  const eligible = ranked.filter((candidate) => candidate.vipEligible !== false);
+  const desiredVip = eligible.length >= 4 ? 3 : 2;
+  // VIP is ultra-selective: top 2-3 high-conviction picks (max 3).
+  const vipCount = eligible.length <= 1 ? eligible.length : Math.min(desiredVip, eligible.length);
   // Always keep at least 1 free pick when there is more than 1 match.
   const safeVipCount = ranked.length > 1 ? Math.min(vipCount, ranked.length - 1) : vipCount;
-  const vip = ranked.slice(0, safeVipCount);
-  const free = ranked.slice(safeVipCount);
+  const vip = eligible.slice(0, safeVipCount);
+  const vipIds = new Set(vip.map((candidate) => candidate.id));
+  const free = ranked.filter((candidate) => !vipIds.has(candidate.id));
 
   const assignments: TierAssignment[] = [];
   vip.forEach((candidate, index) => {

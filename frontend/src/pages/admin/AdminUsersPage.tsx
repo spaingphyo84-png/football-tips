@@ -44,6 +44,57 @@ function RoleSelect({
   );
 }
 
+function ExtendVipControls({
+  user,
+  onExtend,
+  disabled,
+}: {
+  user: User;
+  onExtend: (id: string, days: number) => void;
+  disabled: boolean;
+}) {
+  const [customDays, setCustomDays] = useState('');
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {[1, 3, 7].map((days) => (
+        <button
+          key={days}
+          type="button"
+          className="btn btn-secondary !px-2 !py-1 text-xs"
+          disabled={disabled}
+          onClick={() => onExtend(user.id, days)}
+        >
+          +{days}d
+        </button>
+      ))}
+      <input
+        type="number"
+        min={1}
+        max={3650}
+        className="input w-20 !py-1 text-xs"
+        placeholder="Days"
+        value={customDays}
+        onChange={(e) => setCustomDays(e.target.value)}
+      />
+      <button
+        type="button"
+        className="btn btn-primary !px-2 !py-1 text-xs"
+        disabled={disabled || !customDays}
+        onClick={() => {
+          const days = Number(customDays);
+          if (Number.isFinite(days) && days > 0) {
+            onExtend(user.id, Math.round(days));
+            setCustomDays('');
+          }
+        }}
+      >
+        Add
+      </button>
+    </div>
+  );
+}
+
 export function AdminUsersPage() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
@@ -60,6 +111,17 @@ export function AdminUsersPage() {
       api.patch(`/api/users/${id}/role`, { role }),
     onSuccess: () => {
       setMessage(t('admin.users.updated'));
+      setError(null);
+      void queryClient.invalidateQueries({ queryKey: ['adminUsers'] });
+    },
+    onError: (err) => setError((err as Error).message),
+  });
+
+  const extendMutation = useMutation({
+    mutationFn: ({ id, days }: { id: string; days: number }) =>
+      api.patch(`/api/users/${id}/vip-extend`, { days }),
+    onSuccess: (_data, vars) => {
+      setMessage(`VIP extended by ${vars.days} day(s).`);
       setError(null);
       void queryClient.invalidateQueries({ queryKey: ['adminUsers'] });
     },
@@ -111,6 +173,7 @@ export function AdminUsersPage() {
                 <th className="px-4 py-3 font-semibold">{t('admin.users.vipUntil')}</th>
                 <th className="px-4 py-3 font-semibold">{t('payment.date')}</th>
                 <th className="px-4 py-3 font-semibold">{t('admin.users.changeRole')}</th>
+                <th className="px-4 py-3 font-semibold">Extend VIP</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -129,8 +192,15 @@ export function AdminUsersPage() {
                   <td data-label={t('admin.users.changeRole')} className="px-4 py-3">
                     <RoleSelect
                       user={user}
-                      disabled={roleMutation.isPending}
+                      disabled={roleMutation.isPending || extendMutation.isPending}
                       onChange={(id, role) => roleMutation.mutate({ id, role })}
+                    />
+                  </td>
+                  <td data-label="Extend VIP" className="px-4 py-3">
+                    <ExtendVipControls
+                      user={user}
+                      disabled={roleMutation.isPending || extendMutation.isPending}
+                      onExtend={(id, days) => extendMutation.mutate({ id, days })}
                     />
                   </td>
                 </tr>

@@ -37,7 +37,7 @@ export const env = {
     groqApiKey: process.env.GROQ_API_KEY ?? '',
     groqBaseUrl: (process.env.GROQ_BASE_URL ?? 'https://api.groq.com/openai/v1').replace(/\/$/, ''),
     groqModel: process.env.GROQ_MODEL ?? 'qwen/qwen3.8-27b',
-    groqPredictionModel: process.env.GROQ_PREDICTION_MODEL ?? 'openai/gpt-oss-120b',
+    groqPredictionModel: process.env.GROQ_PREDICTION_MODEL ?? 'llama-3.3-70b-versatile',
     groqRetryBaseMs: positiveNumber(process.env.GROQ_RETRY_BASE_MS, 8000),
     openaiApiKey: process.env.OPENAI_API_KEY ?? '',
     openaiModel: process.env.OPENAI_MODEL ?? 'gpt-4o-mini',

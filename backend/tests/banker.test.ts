@@ -37,9 +37,23 @@ describe('publish-time Banker freeze', () => {
 
     expect(vip).toHaveLength(3);
     expect(free).toHaveLength(6);
-    expect(vip.every((assignment) => assignment.confidence >= 88)).toBe(true);
+    expect(vip.every((assignment) => assignment.confidence >= 86)).toBe(true);
     expect(vip.every((assignment) => assignment.confidence <= 92)).toBe(true);
     expect(free.every((assignment) => assignment.confidence <= 74)).toBe(true);
     expect(free.every((assignment) => assignment.confidence >= 65)).toBe(true);
+  });
+
+  it('only promotes vipEligible picks into VIP slots', () => {
+    const assignments = planConfidenceTiers([
+      { id: 'a', confidence: 95, publishedAt: new Date(), vipEligible: false },
+      { id: 'b', confidence: 93, publishedAt: new Date(), vipEligible: true },
+      { id: 'c', confidence: 92, publishedAt: new Date(), vipEligible: true },
+      { id: 'd', confidence: 70, publishedAt: new Date(), vipEligible: true },
+      { id: 'e', confidence: 69, publishedAt: new Date(), vipEligible: true },
+    ]);
+
+    const vip = assignments.filter((assignment) => !assignment.isFree);
+    expect(vip.map((item) => item.id)).toEqual(['b', 'c', 'd']);
+    expect(assignments.find((item) => item.id === 'a')?.isFree).toBe(true);
   });
 });

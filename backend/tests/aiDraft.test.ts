@@ -61,7 +61,7 @@ describe('AI prediction draft generator', () => {
     expect(String(url)).toContain('api.groq.com/openai/v1/chat/completions');
     expect(init.headers.Authorization).toBe('Bearer test-groq-key');
     const body = JSON.parse(String(init.body));
-    expect(body.model).toBe('openai/gpt-oss-120b');
+    expect(body.model).toBe('llama-3.3-70b-versatile');
     expect(body.response_format).toEqual({ type: 'json_object' });
   });
 

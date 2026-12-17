@@ -180,20 +180,46 @@ export function AdminMatchesPage() {
     onError: (err) => setError((err as Error).message),
   });
 
+  const clearPendingMutation = useMutation({
+    mutationFn: () => api.post<{ deletedMatches: number; deletedPredictions: number }>('/api/matches/clear-pending'),
+    onSuccess: (data) => {
+      setMessage(`🗑️ Cleared ${data.deletedMatches} pending matches (${data.deletedPredictions} picks).`);
+      setError(null);
+      invalidateAll();
+    },
+    onError: (err) => setError((err as Error).message),
+  });
+
   const matches = matchesQuery.data?.matches ?? [];
-  const pending = settleMutation.isPending || voidMutation.isPending;
+  const pending = settleMutation.isPending || voidMutation.isPending || clearPendingMutation.isPending;
 
   const handleVoid = (id: string) => {
     if (window.confirm(t('admin.matches.void'))) voidMutation.mutate(id);
   };
 
+  const handleClearPending = () => {
+    if (window.confirm('Delete all pending (unstarted) matches for today so you can re-publish? Settled matches will be kept.')) {
+      clearPendingMutation.mutate();
+    }
+  };
+
   return (
     <div className="space-y-4">
-      <div>
-        <h2 className="text-lg font-bold">{t('admin.matches.title')}</h2>
-        <p className="text-sm text-slate-500 dark:text-slate-400">
-          {t('admin.matches.subtitle')}
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold">{t('admin.matches.title')}</h2>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            {t('admin.matches.subtitle')}
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn btn-danger"
+          onClick={handleClearPending}
+          disabled={pending}
+        >
+          {clearPendingMutation.isPending ? 'Clearing...' : '🗑️ Clear Pending Matches'}
+        </button>
       </div>
 
       {message && (

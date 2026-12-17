@@ -53,8 +53,8 @@ describe('bulk match import (Groq)', () => {
       goalTotalRaw: '2+95',
       tipType: 'ASIAN_HANDICAP',
       tip: 'Shan United 1-80',
-      analysis: 'Shan United hold the stronger home form at this line.',
     });
+    expect(String(res.body.matches[0].analysis)).toContain('Shan United hold the stronger home form at this line.');
     // Extraction is a single Groq request (no per-match draft calls).
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(String(fetchMock.mock.calls[0][0])).toContain('api.groq.com/openai/v1/chat/completions');
@@ -178,7 +178,7 @@ describe('bulk match import (Groq)', () => {
     expect(res.status).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(res.body.matches[0].bodyOddsRaw).toBe('=-85');
-    expect(res.body.matches[0].analysis).toBe('Level line with a small stake penalty.');
+    expect(String(res.body.matches[0].analysis)).toContain('Level line with a small stake penalty.');
   });
 
   it('cleans accidental markdown fences before parsing JSON', async () => {
@@ -605,17 +605,17 @@ describe("today's fixtures and auto-publish (football-data.org + Groq)", () => {
     const fetchMock = global.fetch as jest.Mock;
     expect(String(fetchMock.mock.calls[0][0])).toContain('api.groq.com/openai/v1/chat/completions');
     const body = JSON.parse(String(fetchMock.mock.calls[0][1].body));
-    expect(body.model).toBe('openai/gpt-oss-120b');
+    expect(body.model).toBe('llama-3.3-70b-versatile');
     expect(body.max_tokens).toBe(4096);
     expect(body.response_format).toEqual({ type: 'json_object' });
   });
 
-  it('tags the top two auto-published picks as VIP and the rest FREE for a 4-match batch', async () => {
+  it('tags the top 2-3 auto-published picks as VIP and the rest FREE for a 4-match batch', async () => {
     global.fetch = jest.fn().mockResolvedValue(
       groqResponse({
         tipType: 'HOME_WIN',
         tip: 'Home win',
-        confidence: 75,
+        confidence: 90,
         analysis: 'အိမ်ကွင်း အားသာချက်။',
         predictedScore: '2 - 0',
         recommendedPick: 'အိမ်ကွင်းကို ရွေးပါ',
@@ -640,7 +640,7 @@ describe("today's fixtures and auto-publish (football-data.org + Groq)", () => {
 
     expect(res.status).toBe(201);
     expect(res.body.count).toBe(4);
-    // New rule: only top 3-4 highest-confidence are VIP, rest FREE.
+    // Only top 2-3 highest-conviction are VIP, rest FREE.
     expect(res.body.predictions.filter((p: any) => !p.isFree)).toHaveLength(3);
     expect(res.body.predictions.filter((p: any) => p.isFree)).toHaveLength(1);
 
@@ -701,12 +701,27 @@ describe("today's fixtures and auto-publish (football-data.org + Groq)", () => {
             league: `Risky League ${stamp}`,
             homeTeam: `Risky Home ${stamp}`,
             awayTeam: `Risky Away ${stamp}`,
-            kickoff: '2026-12-11T21:00:00Z',
+            kickoff: '2026-12-11T22:00:00Z',
             bodyOddsRaw: '0-50',
             bodySelection: 'HOME',
           },
         ],
       });
+
+    expect(res.status).toBe(201);
+    expect(res.body.count).toBe(1);
+    expect(res.body.skippedCount).toBe(1);
+    expect(res.body.predictions[0]).toMatchObject({
+      isSkipped: false,
+      isFree: false,
+      isBanker: true,
+      confidence: 92,
+    });
+    expect(res.body.skippedPredictions[0]).toMatchObject({
+      isSkipped: true,
+      isBanker: false,
+      confidence: 65,
+    });
 
     expect(res.status).toBe(201);
     expect(res.body.count).toBe(1);

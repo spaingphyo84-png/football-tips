@@ -1,0 +1,456 @@
+import { env } from '../config/env';
+import { getMatchFormContext, type MatchFormContext, type TeamFormSummary } from './teamForm';
+import { teamNameSimilarity } from '../utils/teamMatch';
+
+export type ConsensusSide = 'HOME' | 'AWAY' | 'DRAW' | null;
+export type LineSide = 'HOME' | 'AWAY' | null;
+export type TotalSide = 'OVER' | 'UNDER' | null;
+
+export interface MarketOdds {
+  home: number | null;
+  draw: number | null;
+  away: number | null;
+  over: number | null;
+  under: number | null;
+  totalLine: number | null;
+  handicapLine: number | null;
+  handicapSide: LineSide;
+}
+
+export interface ImpliedProbabilities {
+  home: number;
+  draw: number;
+  away: number;
+  over: number | null;
+  under: number | null;
+  totalLine: number | null;
+  handicapLine: number | null;
+  handicapSide: LineSide;
+}
+
+export interface MarketConsensus {
+  homeTeam: string;
+  awayTeam: string;
+  league: string;
+  kickoff: string | null;
+  odds: MarketOdds;
+  implied: ImpliedProbabilities;
+  bookmakers: string[];
+  form: MatchFormContext | null;
+  webSnippet: string | null;
+  sources: string[];
+  notes: string | null;
+}
+
+interface BookmakerOdds {
+  provider: string;
+  home: number | null;
+  draw: number | null;
+  away: number | null;
+  over: number | null;
+  under: number | null;
+  totalLine: number | null;
+  handicapLine: number | null;
+  handicapSide: LineSide;
+}
+
+interface EspnEvent {
+  homeTeam: string;
+  awayTeam: string;
+  league: string;
+  kickoff: string | null;
+  odds: BookmakerOdds[];
+}
+
+const CACHE_TTL_MS = 10 * 60 * 1000;
+const cache = new Map<string, { at: number; value: MarketConsensus | null }>();
+
+export function clearMarketConsensusCache(): void {
+  cache.clear();
+}
+
+export function americanToDecimalOdds(value: unknown): number | null {
+  const numeric =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim() !== ''
+        ? Number(value.trim())
+        : NaN;
+  if (!Number.isFinite(numeric)) return null;
+  const raw: number = numeric;
+  if (raw > 1 && raw < 20) return raw;
+  if (raw > 0) return 1 + raw / 100;
+  if (raw < 0) return 1 + 100 / Math.abs(raw);
+  return null;
+}
+
+export function decimalToImpliedProbability(value: number | null): number {
+  return value != null && Number.isFinite(value) && value > 1 ? 1 / value : 0;
+}
+
+export function deVigProbabilities(
+  home: number | null,
+  draw: number | null,
+  away: number | null
+): { home: number; draw: number; away: number } | null {
+  const raw = {
+    home: decimalToImpliedProbability(home),
+    draw: decimalToImpliedProbability(draw),
+    away: decimalToImpliedProbability(away),
+  };
+  const total = raw.home + raw.draw + raw.away;
+  if (!Number.isFinite(total) || total <= 0) return null;
+  return { home: raw.home / total, draw: raw.draw / total, away: raw.away / total };
+}
+
+function parseLine(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value !== 'string') return null;
+  const cleaned = value.replace(/[^0-9.+-]/g, '');
+  if (!cleaned) return null;
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function pickCloseOrOpen(node: any): any {
+  return node?.close ?? node?.open ?? null;
+}
+
+function parseBookmakerOdds(entry: any): BookmakerOdds | null {
+  if (!entry || typeof entry !== 'object') return null;
+
+  const moneyline = entry.moneyline ?? {};
+  const home = americanToDecimalOdds(pickCloseOrOpen(moneyline.home)?.odds);
+  const draw = americanToDecimalOdds(pickCloseOrOpen(moneyline.draw)?.odds ?? entry.drawOdds?.moneyLine);
+  const away = americanToDecimalOdds(pickCloseOrOpen(moneyline.away)?.odds);
+
+  const overNode = pickCloseOrOpen(entry.total?.over);
+  const underNode = pickCloseOrOpen(entry.total?.under);
+  const over = americanToDecimalOdds(overNode?.odds);
+  const under = americanToDecimalOdds(underNode?.odds);
+  const totalLine = parseLine(overNode?.line ?? underNode?.line) ?? parseLine(entry.overUnder);
+
+  const homeSpread = pickCloseOrOpen(entry.pointSpread?.home ?? entry.spread?.home);
+  const awaySpread = pickCloseOrOpen(entry.pointSpread?.away ?? entry.spread?.away);
+  const homeLine = parseLine(homeSpread?.line ?? entry.spread);
+  const awayLine = parseLine(awaySpread?.line);
+  const favoriteLine =
+    homeLine != null && homeLine < 0
+      ? { line: Math.abs(homeLine), side: 'HOME' as const }
+      : awayLine != null && awayLine < 0
+        ? { line: Math.abs(awayLine), side: 'AWAY' as const }
+        : null;
+
+  if (home == null && draw == null && away == null && over == null && under == null) return null;
+
+  return {
+    provider: String(entry?.provider?.displayName ?? entry?.provider?.name ?? 'bookmaker'),
+    home,
+    draw,
+    away,
+    over,
+    under,
+    totalLine,
+    handicapLine: favoriteLine?.line ?? null,
+    handicapSide: favoriteLine?.side ?? null,
+  };
+}
+
+function espnTeamName(competitor: any): string {
+  const team = competitor?.team ?? {};
+  return String(team.displayName ?? team.name ?? team.shortDisplayName ?? team.abbreviation ?? '');
+}
+
+function espnDateRange(kickoff: string | null | undefined, now: Date): string {
+  const center = kickoff ? new Date(kickoff) : now;
+  const date = Number.isNaN(center.getTime()) ? now : center;
+  const format = (value: Date) => value.toISOString().slice(0, 10).replace(/-/g, '');
+  const day = (offset: number) => new Date(date.getTime() + offset * 24 * 60 * 60 * 1000);
+  return `${format(day(-1))}-${format(day(1))}`;
+}
+
+export function parseEspnScoreboard(data: any): EspnEvent[] {
+  const events = Array.isArray(data?.events) ? data.events : [];
+  const result: EspnEvent[] = [];
+
+  for (const event of events) {
+    const competition = Array.isArray(event?.competitions)
+      ? event.competitions[0]
+      : event?.competition;
+    const competitors = Array.isArray(competition?.competitors)
+      ? competition.competitors
+      : Array.isArray(event?.competitors)
+        ? event.competitors
+        : [];
+    const home = competitors.find((item: any) => item?.homeAway === 'home') ?? competitors[0];
+    const away = competitors.find((item: any) => item?.homeAway === 'away') ?? competitors[1];
+    if (!home || !away) continue;
+
+    const homeTeam = espnTeamName(home);
+    const awayTeam = espnTeamName(away);
+    if (!homeTeam || !awayTeam) continue;
+
+    const odds = (Array.isArray(competition?.odds) ? competition.odds : [])
+      .map(parseBookmakerOdds)
+      .filter((item: BookmakerOdds | null): item is BookmakerOdds => item !== null);
+
+    result.push({
+      homeTeam,
+      awayTeam,
+      league: String(
+        competition?.league?.name ?? event?.league?.name ?? competition?.notes?.[0]?.headline ?? 'ESPN Soccer'
+      ),
+      kickoff: typeof event?.date === 'string' ? event.date : typeof competition?.date === 'string' ? competition.date : null,
+      odds,
+    });
+  }
+
+  return result;
+}
+
+function matchEspnEvent(
+  events: EspnEvent[],
+  homeTeam: string,
+  awayTeam: string,
+  kickoff: string | null
+): EspnEvent | null {
+  let best: { event: EspnEvent; score: number } | null = null;
+  const kickoffMs = kickoff ? new Date(kickoff).getTime() : NaN;
+
+  for (const event of events) {
+    const direct =
+      (teamNameSimilarity(homeTeam, event.homeTeam) + teamNameSimilarity(awayTeam, event.awayTeam)) / 2;
+    const swapped =
+      (teamNameSimilarity(homeTeam, event.awayTeam) + teamNameSimilarity(awayTeam, event.homeTeam)) / 2;
+    const score = Math.max(direct, swapped);
+    if (score < 0.62) continue;
+
+    if (Number.isFinite(kickoffMs) && event.kickoff) {
+      const eventMs = new Date(event.kickoff).getTime();
+      if (Number.isFinite(eventMs) && Math.abs(eventMs - kickoffMs) > 36 * 60 * 60 * 1000) continue;
+    }
+
+    if (!best || score > best.score) best = { event, score };
+  }
+
+  return best?.event ?? null;
+}
+
+async function fetchEspnEvents(kickoff: string | null, now: Date): Promise<EspnEvent[]> {
+  const dates = espnDateRange(kickoff, now);
+  const url = `${env.football.espnApiBase}?dates=${dates}&limit=1000`;
+  const response = await fetch(url, {
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) throw new Error(`ESPN scoreboard request failed (${response.status})`);
+  const data = await response.json().catch(() => null);
+  return parseEspnScoreboard(data);
+}
+
+function stripHtml(value: string): string {
+  return value
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#x27;|&#39;/g, "'")
+    .replace(/&nbsp;/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export async function fetchWebConsensusSnippet(homeTeam: string, awayTeam: string): Promise<string | null> {
+  const query = `${homeTeam} ${awayTeam} football prediction betting odds consensus`;
+  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
+  const response = await fetch(url, {
+    headers: { Accept: 'text/html', 'User-Agent': 'Mozilla/5.0 (compatible; FootballTipsBot/1.0)' },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!response.ok) return null;
+
+  const html = await response.text();
+  const snippets = [...html.matchAll(/class="result__snippet"[^>]*>([\s\S]*?)<\/a>/gi)]
+    .map((match) => stripHtml(match[1] ?? ''))
+    .filter(Boolean)
+    .slice(0, 3);
+  if (!snippets.length) {
+    snippets.push(
+      ...[...html.matchAll(/class="result__a"[^>]*>([\s\S]*?)<\/a>/gi)]
+        .map((match) => stripHtml(match[1] ?? ''))
+        .filter(Boolean)
+        .slice(0, 2)
+    );
+  }
+  return snippets.join(' ').slice(0, 500) || null;
+}
+
+function average(values: number[]): number | null {
+  const valid = values.filter((value) => Number.isFinite(value));
+  if (!valid.length) return null;
+  return valid.reduce((sum, value) => sum + value, 0) / valid.length;
+}
+
+function buildConsensus(
+  homeTeam: string,
+  awayTeam: string,
+  league: string,
+  kickoff: string | null,
+  bookmakers: BookmakerOdds[],
+  form: MatchFormContext | null,
+  webSnippet: string | null,
+  notes: string[]
+): MarketConsensus {
+  const impliedRows = bookmakers
+    .map((book) => deVigProbabilities(book.home, book.draw, book.away))
+    .filter((row): row is { home: number; draw: number; away: number } => row !== null);
+
+  const home = average(impliedRows.map((row) => row.home)) ?? 0;
+  const draw = average(impliedRows.map((row) => row.draw)) ?? 0;
+  const away = average(impliedRows.map((row) => row.away)) ?? 0;
+
+  const overRows = bookmakers.map((book) => decimalToImpliedProbability(book.over)).filter((p) => p > 0);
+  const underRows = bookmakers.map((book) => decimalToImpliedProbability(book.under)).filter((p) => p > 0);
+  const totalDenominator = overRows.length + underRows.length;
+  const over = totalDenominator > 0 ? overRows.reduce((a, b) => a + b, 0) / totalDenominator : null;
+  const under = totalDenominator > 0 ? 1 - (over ?? 0) : null;
+
+  const totalLine = average(bookmakers.map((book) => book.totalLine ?? NaN));
+  const handicapLine = average(bookmakers.map((book) => book.handicapLine ?? NaN));
+  const handicapSideCounts = bookmakers.reduce<Record<string, number>>((counts, book) => {
+    if (book.handicapSide) counts[book.handicapSide] = (counts[book.handicapSide] ?? 0) + 1;
+    return counts;
+  }, {});
+  const handicapSide: LineSide =
+    (handicapSideCounts.HOME ?? 0) >= (handicapSideCounts.AWAY ?? 0) && (handicapSideCounts.HOME ?? 0) > 0
+      ? 'HOME'
+      : (handicapSideCounts.AWAY ?? 0) > 0
+        ? 'AWAY'
+        : null;
+
+  const sources: string[] = [];
+  if (bookmakers.length) sources.push(`ESPN scoreboard odds (${[...new Set(bookmakers.map((b) => b.provider))].join(', ')})`);
+  if (form?.source) sources.push(...form.source.split(' + ').map((source) => source.trim()).filter(Boolean));
+  if (webSnippet) sources.push('DuckDuckGo web consensus');
+
+  return {
+    homeTeam,
+    awayTeam,
+    league,
+    kickoff,
+    odds: {
+      home: average(bookmakers.map((book) => book.home ?? NaN)),
+      draw: average(bookmakers.map((book) => book.draw ?? NaN)),
+      away: average(bookmakers.map((book) => book.away ?? NaN)),
+      over: average(bookmakers.map((book) => book.over ?? NaN)),
+      under: average(bookmakers.map((book) => book.under ?? NaN)),
+      totalLine,
+      handicapLine,
+      handicapSide,
+    },
+    implied: {
+      home,
+      draw,
+      away,
+      over,
+      under,
+      totalLine,
+      handicapLine,
+      handicapSide,
+    },
+    bookmakers: [...new Set(bookmakers.map((book) => book.provider))],
+    form,
+    webSnippet,
+    sources: [...new Set(sources)],
+    notes: notes.length ? notes.join('; ').slice(0, 300) : null,
+  };
+}
+
+export async function resolveMarketConsensus(options: {
+  homeTeam: string;
+  awayTeam: string;
+  league?: string;
+  kickoff?: string | null;
+  form?: MatchFormContext | null;
+  now?: Date;
+}): Promise<MarketConsensus | null> {
+  const now = options.now ?? new Date();
+  const kickoff = options.kickoff ?? null;
+  const cacheKey = [
+    normalizeTeamKey(options.homeTeam),
+    normalizeTeamKey(options.awayTeam),
+    kickoff ? new Date(kickoff).toISOString().slice(0, 10) : 'unknown',
+  ].join('|');
+  const cached = cache.get(cacheKey);
+  if (cached && now.getTime() - cached.at < CACHE_TTL_MS) return cached.value;
+
+  const notes: string[] = [];
+  const formPromise =
+    options.form !== undefined
+      ? Promise.resolve(options.form)
+      : getMatchFormContext(options.homeTeam, options.awayTeam, now).catch(() => null);
+
+  let events: EspnEvent[] = [];
+  try {
+    events = await fetchEspnEvents(kickoff, now);
+  } catch (err) {
+    notes.push(`ESPN scoreboard unavailable: ${(err as Error).message}`);
+  }
+
+  const event = matchEspnEvent(events, options.homeTeam, options.awayTeam, kickoff);
+  if (event) notes.push(`Matched ESPN fixture ${event.homeTeam} vs ${event.awayTeam}${event.odds.length ? '' : ' (no odds listed)'}.`);
+  else notes.push('Fixture not found on ESPN scoreboard for the requested date window.');
+
+  const webSnippet = event ? null : await fetchWebConsensusSnippet(options.homeTeam, options.awayTeam).catch(() => null);
+  if (webSnippet) notes.push('Used public web consensus snippets as supplementary context.');
+
+  const form = await formPromise;
+  const bookmakers = event?.odds ?? [];
+  const hasSignal = bookmakers.length > 0 || Boolean(webSnippet) || Boolean(form?.home?.played || form?.away?.played);
+
+  const value = hasSignal
+    ? buildConsensus(
+        options.homeTeam,
+        options.awayTeam,
+        options.league ?? event?.league ?? 'Football',
+        event?.kickoff ?? kickoff,
+        bookmakers,
+        form,
+        webSnippet,
+        notes
+      )
+    : null;
+
+  cache.set(cacheKey, { at: now.getTime(), value });
+  return value;
+}
+
+function normalizeTeamKey(team: string): string {
+  return team.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+export function formatConsensusForPrompt(consensus: MarketConsensus | null): string | null {
+  if (!consensus) return null;
+  const { implied } = consensus;
+  const pct = (value: number | null) => (value == null ? 'n/a' : `${Math.round(value * 100)}%`);
+  const lines = [
+    `1X2 de-vig probabilities: HOME ${pct(implied.home)}, DRAW ${pct(implied.draw)}, AWAY ${pct(implied.away)}`,
+    `Asian handicap implied: ${implied.handicapSide ?? 'level'} ${implied.handicapLine ?? 0}`,
+    `Over/Under ${implied.totalLine ?? 'n/a'} implied: OVER ${pct(implied.over)}, UNDER ${pct(implied.under)}`,
+    `Bookmakers: ${consensus.bookmakers.join(', ') || 'none'}`,
+    `Sources: ${consensus.sources.join(' + ') || 'none'}`,
+  ];
+
+  const form = [
+    formatTeamForm(consensus.form?.home),
+    formatTeamForm(consensus.form?.away),
+  ].filter(Boolean);
+  if (form.length) lines.push(`International team form: ${form.join(' | ')}`);
+  if (consensus.webSnippet) lines.push(`Web consensus snippets: ${consensus.webSnippet}`);
+
+  return lines.join('\n');
+}
+
+function formatTeamForm(summary: TeamFormSummary | undefined): string | null {
+  if (!summary?.played) return null;
+  return `${summary.team}: last 5 [${summary.lastResults.join(',')}], GF ${summary.goalsFor} (avg ${summary.avgScored}), GA ${summary.goalsAgainst} (avg ${summary.avgConceded}), W${summary.wins}-D${summary.draws}-L${summary.losses}${summary.leagueStanding ? `, ${summary.leagueStanding}` : ''}`;
+}

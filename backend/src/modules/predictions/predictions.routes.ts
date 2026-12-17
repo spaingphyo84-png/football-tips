@@ -23,6 +23,9 @@ import {
   footballDayWindowLabel,
 } from '../../utils/bettingDay';
 import { broadcastFreePicks } from '../../services/telegram';
+import { resolveMarketConsensus, type MarketConsensus } from '../../services/marketConsensus';
+import { applyMarketAlignment } from '../../utils/marketAlignment';
+import { env } from '../../config/env';
 
 export const predictionsRouter = Router();
 
@@ -85,6 +88,73 @@ function draftFromExtractedMatch(match: ExtractedMatch) {
     predictedScore: '1 - 0',
     recommendedPick: tip,
     draftProvider: 'extract',
+  };
+}
+
+function consensusOverride(raw: unknown): MarketConsensus | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  if (!raw || typeof raw !== 'object') return undefined;
+  const value = raw as Partial<MarketConsensus>;
+  if (!value.implied || !value.odds) return null;
+  return value as MarketConsensus;
+}
+
+async function alignExtractedDraft(
+  match: ExtractedMatch,
+  draft: ReturnType<typeof draftFromExtractedMatch>
+): Promise<{
+  draft: ReturnType<typeof draftFromExtractedMatch> & {
+    vipEligible: boolean;
+    bodySelection?: string | null;
+    goalTotalSide?: string | null;
+  };
+  consensus: MarketConsensus | null;
+}> {
+  const consensus =
+    env.nodeEnv === 'test'
+      ? null
+      : await resolveMarketConsensus({
+          league: match.league,
+          homeTeam: match.homeTeam,
+          awayTeam: match.awayTeam,
+          kickoff: match.kickoff,
+        }).catch((err) => {
+          console.warn('[predictions] consensus lookup failed:', (err as Error).message);
+          return null;
+        });
+
+  const aligned = applyMarketAlignment({
+    draft: {
+      ...draft,
+      provider: 'extract',
+    },
+    consensus,
+    favoriteSide: match.favoriteSide ?? '',
+    bodySelection: match.bodySelection,
+    goalTotalSide: match.goalTotalSide,
+    bodyOddsRaw: match.bodyOddsRaw,
+    goalTotalRaw: match.goalTotalRaw,
+    body: match.bodyOddsRaw ? parseMyanmarOdds(match.bodyOddsRaw) : null,
+    goal: match.goalTotalRaw ? parseMyanmarOdds(match.goalTotalRaw) : null,
+    homeTeam: match.homeTeam,
+    awayTeam: match.awayTeam,
+  });
+
+  return {
+    draft: {
+      ...draft,
+      tipType: aligned.tipType,
+      tip: aligned.tip,
+      confidence: aligned.confidence,
+      analysis: aligned.analysis,
+      recommendedPick: aligned.recommendedPick,
+      predictedScore: aligned.predictedScore,
+      vipEligible: aligned.vipEligible,
+      bodySelection: aligned.bodySelection,
+      goalTotalSide: aligned.goalTotalSide,
+    },
+    consensus,
   };
 }
 
@@ -186,6 +256,7 @@ function normalizeOddsPayload(input: any, partial: boolean): { fields: OddsField
 }
 
 interface PreparedImportItem {
+  vipEligible?: boolean;
   match: { league: string; homeTeam: string; awayTeam: string; kickoff: Date };
   prediction: {
     tipType: string;
@@ -240,6 +311,7 @@ function preparePublishItem(raw: any, index: number): PreparedImportItem {
     throw importError(`${label}: confidence must be a number`);
   }
   const isFree = raw?.isFree === true || raw?.isFree === 'true';
+  const vipEligible = raw?.vipEligible === undefined ? undefined : raw.vipEligible === true;
   // Keep the raw AI confidence for ranking; tier ranges are enforced only after
   // the whole batch has been sorted by confidence (see createPreparedBatch).
   const confidence = Math.max(0, Math.min(100, Math.round(confidenceNumber)));
@@ -257,6 +329,7 @@ function preparePublishItem(raw: any, index: number): PreparedImportItem {
   }
 
   return {
+    vipEligible,
     match: { league, homeTeam, awayTeam, kickoff },
     prediction: {
       tipType,
@@ -308,6 +381,7 @@ async function createPreparedBatch(
   return prisma.$transaction(async (tx) => {
     const saved = new Map<string, any>();
     const newPredictionIds = new Set<string>();
+    const vipEligibleById = new Map<string, boolean>();
 
     for (const item of items) {
       const isSkipped =
@@ -391,6 +465,7 @@ async function createPreparedBatch(
         newPredictionIds.add(prediction.id);
       }
       saved.set(prediction.id, prediction);
+      vipEligibleById.set(prediction.id, item.vipEligible ?? true);
     }
 
     const created = [...saved.values()];
@@ -402,6 +477,7 @@ async function createPreparedBatch(
           id: prediction.id,
           confidence: prediction.confidence,
           publishedAt: prediction.publishedAt,
+          vipEligible: vipEligibleById.get(prediction.id) ?? true,
         }))
       );
       const byId = new Map(created.map((prediction) => [prediction.id, prediction]));
@@ -423,7 +499,7 @@ async function createPreparedBatch(
     if (autoGate && manualTiering) {
       const published = created.filter((prediction) => !prediction.isSkipped);
       const vip = published
-        .filter((prediction) => !prediction.isFree)
+        .filter((prediction) => !prediction.isFree && (vipEligibleById.get(prediction.id) ?? true))
         .sort((a, b) => b.confidence - a.confidence || String(a.id).localeCompare(String(b.id)));
       const free = published
         .filter((prediction) => prediction.isFree)
@@ -432,7 +508,10 @@ async function createPreparedBatch(
       const desiredVipMax = rankedVipCount(vip.length);
       const cappedVip = vip.slice(0, desiredVipMax);
       const overflowVip = vip.slice(desiredVipMax);
-      const finalFree = [...free, ...overflowVip];
+      const ineligibleVip = published.filter(
+        (prediction) => !prediction.isFree && !(vipEligibleById.get(prediction.id) ?? true)
+      );
+      const finalFree = [...free, ...ineligibleVip, ...overflowVip];
 
       for (let i = 0; i < cappedVip.length; i += 1) {
         const prediction = cappedVip[i];
@@ -707,6 +786,7 @@ predictionsRouter.post(
         goalTotalSide: req.body.goalTotalSide,
         homeStats: req.body.homeStats,
         awayStats: req.body.awayStats,
+        marketConsensus: consensusOverride(req.body.marketConsensus),
       });
       res.json({ draft });
     } catch (err) {
@@ -734,7 +814,7 @@ predictionsRouter.post(
 
     try {
       const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-      const allMatches: Array<ExtractedMatch & ReturnType<typeof draftFromExtractedMatch>> = [];
+      const allMatches: ExtractedMatch[] = [];
       let provider = 'groq';
       const notes: string[] = [];
 
@@ -748,10 +828,7 @@ predictionsRouter.post(
 
         provider = extracted.provider;
         if (extracted.notes) notes.push(extracted.notes);
-
-        for (const match of extracted.matches) {
-          allMatches.push({ ...match, ...draftFromExtractedMatch(match) });
-        }
+        allMatches.push(...extracted.matches);
 
         // Respect Groq free-tier limits when multiple screenshots are uploaded.
         if (index < files.length - 1) await sleep(3000);
@@ -762,20 +839,30 @@ predictionsRouter.post(
         const extracted = await extractMatchesFromImport({ text });
         provider = extracted.provider;
         if (extracted.notes) notes.push(extracted.notes);
-        for (const match of extracted.matches) {
-          allMatches.push({ ...match, ...draftFromExtractedMatch(match) });
-        }
+        allMatches.push(...extracted.matches);
       }
 
       // Deduplicate in case screenshots overlap. Use normalized teams plus the
       // 12:00 PM MMT Football Day so minor name/kickoff differences still merge.
       const seen = new Set<string>();
-      const deduped = allMatches.filter((m) => {
+      const unique = allMatches.filter((m) => {
         const key = footballDayMatchKey(m.homeTeam, m.awayTeam, m.kickoff);
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
       });
+
+      const deduped = await Promise.all(
+        unique.map(async (match) => {
+          const base = draftFromExtractedMatch(match);
+          const enriched = await alignExtractedDraft(match, base);
+          return {
+            ...match,
+            ...enriched.draft,
+            marketConsensus: enriched.consensus,
+          };
+        })
+      );
 
       res.json({
         matches: deduped,
@@ -900,11 +987,24 @@ predictionsRouter.post(
               bodySelection: bodyOddsRaw ? bodySelection : undefined,
               goalTotalRaw: goalTotalRaw ?? undefined,
               goalTotalSide: goalTotalRaw ? goalTotalSide : undefined,
+              marketConsensus: consensusOverride(raw?.marketConsensus),
             });
 
             // No body line available: never publish a handicap pick without one.
             const tipType =
               draft.tipType === 'ASIAN_HANDICAP' && !bodyOddsRaw ? 'HOME_WIN' : draft.tipType;
+            const alignedSelection =
+              draft.bodySelection === 'HOME' || draft.bodySelection === 'AWAY'
+                ? draft.bodySelection
+                : draft.selectedSide === 'HOME' || draft.selectedSide === 'AWAY'
+                  ? draft.selectedSide
+                  : bodySelection;
+            const alignedGoalSide =
+              draft.goalTotalSide === 'OVER' || draft.goalTotalSide === 'UNDER'
+                ? draft.goalTotalSide
+                : draft.selectedSide === 'OVER' || draft.selectedSide === 'UNDER'
+                  ? draft.selectedSide
+                  : goalTotalSide;
 
             return preparePublishItem(
               {
@@ -919,10 +1019,11 @@ predictionsRouter.post(
                 predictedScore: draft.predictedScore,
                 recommendedPick: draft.recommendedPick,
                 isFree: false,
+                vipEligible: draft.vipEligible,
                 bodyOddsRaw: bodyOddsRaw ?? undefined,
-                bodySelection: bodyOddsRaw ? bodySelection : undefined,
+                bodySelection: bodyOddsRaw ? alignedSelection : undefined,
                 goalTotalRaw: goalTotalRaw ?? undefined,
-                goalTotalSide: goalTotalRaw ? goalTotalSide : undefined,
+                goalTotalSide: goalTotalRaw ? alignedGoalSide : undefined,
               },
               index
             );

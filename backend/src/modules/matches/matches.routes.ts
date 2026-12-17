@@ -6,6 +6,7 @@ import { handleValidation } from '../../middleware/validate';
 import { settlePrediction } from '../../utils/myanmarOdds';
 import { fetchTodayFixtures } from '../../services/fixtures';
 import { archiveOldMatches, runResultCheck } from '../../services/maintenance';
+import { footballDayEnd, footballDayStart } from '../../utils/bettingDay';
 
 export const matchesRouter = Router();
 
@@ -23,6 +24,44 @@ matchesRouter.get('/today', async (_req, res) => {
 matchesRouter.post('/archive', async (_req, res) => {
   const summary = await archiveOldMatches();
   res.json(summary);
+});
+
+/**
+ * Delete pending (unstarted) matches from the current football day so admins can
+ * cleanly re-publish today's slate. Settled/finished/void matches are preserved.
+ */
+matchesRouter.post('/clear-pending', async (_req, res) => {
+  const now = new Date();
+  const dayStart = footballDayStart(now);
+  const dayEnd = footballDayEnd(now);
+
+  const pendingMatches = await prisma.match.findMany({
+    where: {
+      kickoff: { gte: dayStart, lte: dayEnd },
+      status: 'SCHEDULED',
+      archivedAt: null,
+      predictions: { none: { resultStatus: { not: 'PENDING' } } },
+    },
+    select: { id: true },
+  });
+
+  const ids = pendingMatches.map((match) => match.id);
+  if (ids.length === 0) {
+    res.json({ deletedMatches: 0, deletedPredictions: 0, dayStart: dayStart.toISOString(), dayEnd: dayEnd.toISOString() });
+    return;
+  }
+
+  const [deletedPredictions, deletedMatches] = await prisma.$transaction([
+    prisma.prediction.deleteMany({ where: { matchId: { in: ids } } }),
+    prisma.match.deleteMany({ where: { id: { in: ids } } }),
+  ]);
+
+  res.json({
+    deletedMatches: deletedMatches.count,
+    deletedPredictions: deletedPredictions.count,
+    dayStart: dayStart.toISOString(),
+    dayEnd: dayEnd.toISOString(),
+  });
 });
 
 /**
