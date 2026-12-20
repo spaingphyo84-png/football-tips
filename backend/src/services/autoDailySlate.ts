@@ -274,8 +274,16 @@ async function fetchSlateFixtures(now: Date): Promise<SlateFetchResult> {
   let espn: SlateFixture[] = [];
   let footballData: SlateFixture[] = [];
 
+  // Fetch fixtures for BOTH today's AND tomorrow's UTC date so the entire
+  // Myanmar Football Day (12:00 PM MMT today -> 11:59 AM MMT tomorrow,
+  // = 05:30 UTC today -> 05:30 UTC tomorrow) is covered, including late-night
+  // European kickoffs that land just after midnight MMT.
+  const todayUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const tomorrowUtc = new Date(todayUtc.getTime() + 24 * 60 * 60 * 1000);
+  const coverage: [Date, Date] = [todayUtc, tomorrowUtc];
+
   try {
-    const espnEvents = await fetchUpcomingEspnEvents(now);
+    const espnEvents = await fetchUpcomingEspnEvents(now, coverage);
     espn = espnEvents
       .filter((event) => isMajorLeague(event.league))
       .map((event) => ({
@@ -292,6 +300,8 @@ async function fetchSlateFixtures(now: Date): Promise<SlateFetchResult> {
 
   if (env.football.apiKey.trim()) {
     try {
+      // football-data helper already spans today -> tomorrow UTC; extend it to
+      // tomorrow's full UTC day to also catch 0x kickoffs of the Football Day.
       const fd = await fetchTodayFixtures(now);
       footballData = fd.fixtures
         .filter((fixture) => isMajorLeague(fixture.league))

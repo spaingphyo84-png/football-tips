@@ -170,8 +170,21 @@ function espnDateRange(kickoff: string | null | undefined, now: Date): string {
   return `${format(day(-1))}-${format(day(1))}`;
 }
 
-export async function fetchUpcomingEspnEvents(now: Date = new Date()): Promise<EspnEvent[]> {
-  const url = `${env.football.espnApiBase}?dates=${espnDateRange(null, now)}&limit=1000&status=scheduled`;
+/** Two-day wire-format date range covering two consecutive UTC dates. */
+export function espnDateRangeFor(dates: [Date | string, Date | string]): string {
+  const format = (value: Date | string) => {
+    const d = value instanceof Date ? value : new Date(value);
+    return d.toISOString().slice(0, 10).replace(/-/g, '');
+  };
+  return `${format(dates[0])}-${format(dates[1])}`;
+}
+
+export async function fetchUpcomingEspnEvents(
+  now: Date = new Date(),
+  dates?: [Date | string, Date | string]
+): Promise<EspnEvent[]> {
+  const range = dates ? espnDateRangeFor(dates) : espnDateRange(null, now);
+  const url = `${env.football.espnApiBase}?dates=${range}&limit=1000&status=scheduled`;
   const result = await fetchJsonWithRetry(url, { headers: { Accept: 'application/json' } });
   if (!result.ok || result.data == null) {
     throw new Error(`ESPN upcoming scoreboard request failed (${result.status ?? 'network'})`);
