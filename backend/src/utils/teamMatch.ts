@@ -10,6 +10,7 @@ const STOP_WORDS = new Set([
   'sc',
   'ac',
   'afc',
+  'cfc',
   'club',
   'football',
   'soccer',

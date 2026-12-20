@@ -211,6 +211,69 @@ export const ESPN_LEAGUE_SLUGS = [
   'usa.1',
 ];
 
+/** Human-readable labels for the slugs above (ESPN omits league names in events). */
+export const ESPN_LEAGUE_NAMES: Record<string, string> = {
+  'eng.1': 'Premier League',
+  'esp.1': 'La Liga',
+  'ita.1': 'Serie A',
+  'ger.1': 'Bundesliga',
+  'fra.1': 'Ligue 1',
+  'uefa.champions': 'UEFA Champions League',
+  'uefa.europa': 'UEFA Europa League',
+  'eng.2': 'EFL Championship',
+  'ned.1': 'Eredivisie',
+  'por.1': 'Primeira Liga',
+  'usa.1': 'Major League Soccer',
+  all: 'ESPN Soccer',
+};
+
+/** Derive a usable league name from ESPN's season slug / league id. */
+function leagueFromEspnEvent(event: any): string {
+  const season = typeof event?.season?.slug === 'string' ? event.season.slug.toLowerCase() : '';
+  const patterns: Array<[RegExp, string]> = [
+    [/english-premier-league|premier-league/, 'Premier League'],
+    [/laliga|la-liga/, 'La Liga'],
+    [/italian-serie-a|serie-a/, 'Serie A'],
+    [/german-bundesliga|bundesliga/, 'Bundesliga'],
+    [/german-2-bundesliga/, 'Bundesliga 2'],
+    [/french-ligue-1|ligue-1/, 'Ligue 1'],
+    [/portuguese-primeira-liga|primeira-liga/, 'Primeira Liga'],
+    [/dutch-eredivisie|eredivisie/, 'Eredivisie'],
+    [/champions-league/, 'UEFA Champions League'],
+    [/europa-league/, 'UEFA Europa League'],
+    [/copa-del-rey/, 'Copa del Rey'],
+    [/coppa-italia/, 'Coppa Italia'],
+    [/coupe-de-france/, 'Coupe de France'],
+    [/dfb-pokal/, 'DFB Pokal'],
+    [/fa-cup/, 'FA Cup'],
+    [/a-league/, 'A-League'],
+    [/turkish-super-lig/, 'Turkish Super Lig'],
+    [/club-friendly/, 'Club Friendly'],
+    [/south-african-premiership/, 'South African Premiership'],
+    [/womens-super-league|vrouwen-eredivisie/, 'Women’s League'],
+  ];
+  const matched = patterns.find(([pattern]) => pattern.test(season));
+  if (matched) return matched[1];
+
+  const leagueId = String(event?.uid ?? '').match(/l:(\d+)/)?.[1] ?? '';
+  const knownIds: Record<string, string> = {
+    '700': 'Premier League',
+    '740': 'La Liga',
+    '720': 'Bundesliga',
+    '730': 'Serie A',
+    '715': 'Primeira Liga',
+    '725': 'Eredivisie',
+    '20381': 'Copa del Rey',
+    '3952': 'Coupe de France',
+    '3906': 'A-League',
+    '18992': 'A-League',
+    '3927': 'Bundesliga 2',
+    '3946': 'Turkish Super Lig',
+    '3937': 'South African Premiership',
+  };
+  return knownIds[leagueId] ?? 'ESPN Soccer';
+}
+
 export interface EspnScoreboardSnapshot {
   /** All parsed events from the current ESPN scoreboards, across every endpoint. */
   events: EspnEvent[];
@@ -225,18 +288,17 @@ export interface EspnScoreboardSnapshot {
   errors: string[];
 }
 
-function anchorFromEspnPayload(data: any, events: EspnEvent[]): Date | null {
+function anchorFromEspnPayload(_data: any, events: EspnEvent[]): Date | null {
+  // Only EVENT timestamps are authoritative. ESPN's `day.date` can be stale
+  // (e.g. Champions League returning a December 9 day while matches are on
+  // December 20) and previously poisoned the 36-hour window.
+  const upcoming = events.filter(
+    (event) => (event.status ?? '').toLowerCase() !== 'post' && event.completed !== true
+  );
   const candidates: number[] = [];
-  for (const event of events) {
-    const state = (event.status ?? '').toLowerCase();
-    if (state === 'post') continue;
+  for (const event of upcoming) {
     if (!event.kickoff) continue;
     const time = new Date(event.kickoff).getTime();
-    if (!Number.isNaN(time)) candidates.push(time);
-  }
-  const payloadDay = data?.day?.date ?? data?.date;
-  if (typeof payloadDay === 'string') {
-    const time = new Date(payloadDay).getTime();
     if (!Number.isNaN(time)) candidates.push(time);
   }
   return candidates.length ? new Date(Math.min(...candidates)) : null;
@@ -253,8 +315,12 @@ export async function fetchEspnCurrentScoreboards(): Promise<EspnScoreboardSnaps
   const soccerBase = base.endsWith('/soccer') ? base : base.replace(/\/all$/i, '');
   const allScoreboard = env.football.espnApiBase.split('?')[0].replace(/\/$/, '');
   const endpoints = [
-    ...ESPN_LEAGUE_SLUGS.map((slug) => ({ slug, url: `${soccerBase}/${slug}/scoreboard` })),
-    { slug: 'all', url: allScoreboard },
+    ...ESPN_LEAGUE_SLUGS.map((slug) => ({
+      slug,
+      url: `${soccerBase}/${slug}/scoreboard`,
+      leagueName: ESPN_LEAGUE_NAMES[slug] ?? slug,
+    })),
+    { slug: 'all', url: allScoreboard, leagueName: undefined },
   ];
 
   const events: EspnEvent[] = [];
@@ -270,7 +336,7 @@ export async function fetchEspnCurrentScoreboards(): Promise<EspnScoreboardSnaps
       errors.push(`${endpoint.slug}: HTTP ${result.status ?? 'network'}`);
       continue;
     }
-    const parsed = parseEspnScoreboard(result.data);
+    const parsed = parseEspnScoreboard(result.data, endpoint.leagueName);
     const anchor = anchorFromEspnPayload(result.data, parsed);
     if (anchor) anchors.push(anchor.getTime());
     events.push(...parsed);
@@ -285,7 +351,7 @@ export async function fetchEspnCurrentScoreboards(): Promise<EspnScoreboardSnaps
   };
 }
 
-export function parseEspnScoreboard(data: any): EspnEvent[] {
+export function parseEspnScoreboard(data: any, leagueOverride?: string): EspnEvent[] {
   const events = Array.isArray(data?.events) ? data.events : [];
   const result: EspnEvent[] = [];
 
@@ -313,9 +379,11 @@ export function parseEspnScoreboard(data: any): EspnEvent[] {
     result.push({
       homeTeam,
       awayTeam,
-      league: String(
-        competition?.league?.name ?? event?.league?.name ?? competition?.notes?.[0]?.headline ?? 'ESPN Soccer'
-      ),
+      league:
+        leagueOverride ??
+        (String(competition?.league?.name ?? event?.league?.name ?? '').toLowerCase() === 'espn soccer'
+          ? leagueFromEspnEvent(event)
+          : String(competition?.league?.name ?? event?.league?.name ?? competition?.notes?.[0]?.headline ?? 'ESPN Soccer')),
       kickoff: typeof event?.date === 'string' ? event.date : typeof competition?.date === 'string' ? competition.date : null,
       odds,
       status: String(competition?.status?.type?.state ?? event?.status?.type?.state ?? competition?.status?.type?.name ?? event?.status?.type?.name ?? ''),

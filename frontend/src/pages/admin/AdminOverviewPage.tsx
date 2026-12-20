@@ -52,6 +52,11 @@ interface SlateResponse {
     vip: number;
     free: number;
   };
+  message?: string;
+  fetchedCount?: number;
+  filteredCount?: number;
+  publishedCount?: number;
+  diagnostics?: string[];
   count?: number;
   skippedCount?: number;
   locked?: boolean;
@@ -421,18 +426,23 @@ function DailyMaintenancePanel() {
         return;
       }
       const sum = data.summary;
-      if (sum && (sum.published > 0 || sum.analysed > 0)) {
+      const backendMessage = data.message?.trim();
+      if (backendMessage) {
+        setMessage(backendMessage);
+      } else if (sum && (sum.published > 0 || sum.analysed > 0)) {
         setMessage(
           t('admin.maintenance.slateDone', {
-            fetched: sum.fetched,
-            published: sum.published,
+            fetched: data.fetchedCount ?? sum.fetched,
+            published: data.publishedCount ?? sum.published,
             vip: sum.vip,
             free: sum.free,
             skipped: sum.skipped,
           })
         );
       } else {
-        setMessage(t('admin.maintenance.slateNone'));
+        setMessage(
+          `Fetched ${data.fetchedCount ?? sum?.fetched ?? 0} fixture(s); filtered ${data.filteredCount ?? 0}; published ${data.publishedCount ?? 0}.`
+        );
       }
       invalidateAll();
     },

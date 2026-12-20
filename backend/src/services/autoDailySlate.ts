@@ -34,17 +34,30 @@ export const SLATE_UPCOMING_WINDOW_HOURS = 36;
 const MAJOR_LEAGUE_KEYWORDS = [
   'premier league',
   'la liga',
+  'laliga',
   'serie a',
   'bundesliga',
   'ligue 1',
   'champions league',
   'europa league',
   'championship',
-  'serie a',
   'eredivisie',
   'primeira',
-  'bundesliga',
   'league one',
+  'copa del rey',
+  'coppa italia',
+  'coupe de france',
+  'dfb pokal',
+  'fa cup',
+  'a-league',
+  'major league soccer',
+  'turkish super lig',
+  'south african premiership',
+  'caf champions',
+  'afc champions',
+  'concacaf',
+  'libertadores',
+  'sudamericana',
 ];
 
 export interface SlateFixture {
@@ -345,7 +358,7 @@ function espnEventMatchesFixture(event: EspnEvent, fixture: SlateFixture): boole
   return homeMatch && awayMatch;
 }
 
-async function fetchSlateFixtures(_now: Date): Promise<SlateFetchResult> {
+export async function fetchSlateFixtures(_now: Date): Promise<SlateFetchResult> {
   const provider: string[] = [];
   const diagnostics: string[] = [];
 
