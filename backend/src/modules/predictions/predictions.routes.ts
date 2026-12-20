@@ -26,9 +26,20 @@ import { broadcastFreePicks } from '../../services/telegram';
 import { resolveMarketConsensus, type MarketConsensus } from '../../services/marketConsensus';
 import { applyMarketAlignment } from '../../utils/marketAlignment';
 import { env } from '../../config/env';
-import { runAutoSlate, type AutoSlateSummary, isSlateSyncInFlight, resetLegacyOcrStats } from '../../services/autoDailySlate';
+import {
+  runAutoSlate,
+  type AutoSlateSummary,
+  type PreparedSlateItem,
+  getSlateSyncStatus,
+  recordAutoSyncResult,
+  setAutoSyncJobRunning,
+  resetLegacyOcrStats,
+} from '../../services/autoDailySlate';
 
 export const predictionsRouter = Router();
+
+const PUBLIC_ACTIVE_LOOKBACK_MS = 3 * 60 * 60 * 1000;
+const PUBLIC_ACTIVE_LOOKAHEAD_MS = 36 * 60 * 60 * 1000;
 
 const TIP_TYPES = [
   'HOME_WIN',
@@ -749,19 +760,34 @@ predictionsRouter.get('/stats', async (_req, res) => {
 
 predictionsRouter.get('/', optionalAuth, async (req, res) => {
   const canViewFull = isVipActive(req.user);
-  // Home only shows the current 12:00 PM MMT betting cycle. Admins can request
-  // the full list (including archived cycles) for management screens.
+  const now = new Date();
+  const cycleStart = footballDayStart(now);
+  const cycleEnd = footballDayEnd(now);
+  const activeFrom = new Date(now.getTime() - PUBLIC_ACTIVE_LOOKBACK_MS);
+  const activeTo = new Date(now.getTime() + PUBLIC_ACTIVE_LOOKAHEAD_MS);
+  // Home shows the current 12:00 PM MMT cycle plus a rolling active window so
+  // freshly synced fixtures are never hidden by a server-clock/day-boundary
+  // mismatch. Admins can request the full list (including archived cycles).
   const includeArchived = req.query.includeArchived === 'true' && req.user?.role === 'ADMIN';
   const predictions = await prisma.prediction.findMany({
     where: includeArchived
       ? {}
-      : { isSkipped: false, match: { archivedAt: null } },
+      : {
+          isSkipped: false,
+          match: {
+            archivedAt: null,
+            status: { notIn: ['FINISHED', 'VOID'] },
+            OR: [
+              { kickoff: { gte: cycleStart, lte: cycleEnd } },
+              { kickoff: { gte: activeFrom, lte: activeTo } },
+            ],
+          },
+        },
     include: { match: true },
     // Display order is frozen at publish time so settled/lost cards never move
     // or hand their Banker badge to another pick.
     orderBy: [{ displayOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
   });
-  const now = new Date();
   const serialized = predictions.map((prediction) => serializePrediction(prediction, canViewFull));
   const vipCount = serialized.filter((p) => !p.isFree).length;
   const superBankerCount = serialized.filter((p) => !p.isFree && p.isBanker).length;
@@ -774,7 +800,7 @@ predictionsRouter.get('/', optionalAuth, async (req, res) => {
   if (
     env.nodeEnv !== 'test' &&
     predictions.length === 0 &&
-    !isSlateSyncInFlight() &&
+    !getSlateSyncStatus().running &&
     !req.user // only for guest visitors to avoid recursive triggers on admin screens
   ) {
     void runAutoSlateAndPublish().catch(() => {
@@ -1140,85 +1166,189 @@ predictionsRouter.post(
 // ingest today's slate on demand; an in-process scheduler also fires it twice
 // daily (14:00 & 18:00 MMT). Runs free-tier friendly (no external queue).
 
-/**
- * Run the auto-slate and auto-publish its prepared items. Returns the publish
- * summary. Zero-throw: failures are caught and returned as an error summary so
- * a background trigger can never crash the request.
- */
-async function runAutoSlateAndPublish(): Promise<{
+interface AutoSyncResult {
   summary: AutoSlateSummary;
   count: number;
   skippedCount: number;
   message: string;
-}> {
-  const output = await runAutoSlate();
-  const summary: AutoSlateSummary = { ...output.summary };
+}
 
-  if (summary.locked) {
-    return {
-      summary,
-      count: 0,
-      skippedCount: 0,
-      message: 'Auto-sync already in progress; this run was skipped.',
-    };
-  }
-
-  if (output.items.length) {
-    const prepared = await prepareAutoPublishItems(output.items, true);
-    const created = await createPreparedBatch(prepared, {
-      skipBelowConfidence: AUTO_SKIP_CONFIDENCE,
-    });
-    const published = created.filter((prediction) => !prediction.isSkipped);
-    const skipped = created.filter((prediction) => prediction.isSkipped);
-
-    summary.published = published.length;
-    summary.publishedCount = published.length;
-    summary.skipped = skipped.length;
-    summary.vip = published.filter((prediction) => !prediction.isFree).length;
-    summary.free = published.filter((prediction) => prediction.isFree).length;
-
-    void broadcastFreePicks(published);
-
-    const fetchedCount = summary.fetchedCount ?? summary.fetched;
-    const filteredCount = summary.filteredCount ?? 0;
-    const diagnostics = summary.diagnostics?.slice(0, 5).join(' ') ?? '';
-    const message =
-      `Fetched ${fetchedCount} fixture(s); filtered ${filteredCount}; analysed ${summary.analysed}; ` +
-      `published ${published.length} (${summary.vip} VIP / ${summary.free} FREE); skipped ${skipped.length}.` +
-      (diagnostics ? ` ${diagnostics}` : '');
-    return { summary, count: published.length, skippedCount: skipped.length, message };
-  }
-
+function autoSyncMessage(summary: AutoSlateSummary, published: number, skipped: number): string {
   const fetchedCount = summary.fetchedCount ?? summary.fetched;
   const filteredCount = summary.filteredCount ?? 0;
   const diagnostics = summary.diagnostics?.slice(0, 5).join(' ') ?? '';
-  const message =
+  return (
     `Fetched ${fetchedCount} fixture(s); filtered ${filteredCount}; analysed ${summary.analysed}; ` +
-    `published 0.` + (diagnostics ? ` ${diagnostics}` : '');
-  return { summary, count: 0, skippedCount: 0, message };
+    `published ${published} (${summary.vip} VIP / ${summary.free} FREE); skipped ${skipped}.` +
+    (diagnostics ? ` ${diagnostics}` : '')
+  );
+}
+
+/** Generate + persist ONE fixture, then return without waiting for the rest. */
+async function publishSlateItem(
+  item: PreparedSlateItem,
+  state: {
+    createdIds: string[];
+    vipEligibleById: Map<string, boolean>;
+    skipped: { count: number };
+  }
+): Promise<void> {
+  const prepared = await prepareAutoPublishItems([item], true);
+  const ids: string[] = [];
+  for (const entry of prepared) {
+    const created = await createPreparedBatch([entry], { autoGate: false });
+    for (const prediction of created) {
+      ids.push(prediction.id);
+      state.createdIds.push(prediction.id);
+      state.vipEligibleById.set(prediction.id, entry.vipEligible ?? true);
+    }
+  }
+
+  // Auto-synced predictions are always publish-ready: never leave a prepared
+  // fixture hidden behind the manual "skipped/risky" review queue.
+  if (ids.length) {
+    await prisma.prediction.updateMany({
+      where: { id: { in: ids } },
+      data: { isSkipped: false, publishedAt: new Date() },
+    });
+  }
+}
+
+/** Re-tier only the predictions created by this run (top 2-3 VIP, rest FREE). */
+async function finalizeAutoTiers(
+  state: { createdIds: string[]; vipEligibleById: Map<string, boolean> }
+): Promise<{ published: any[]; vip: number; free: number }> {
+  if (!state.createdIds.length) return { published: [], vip: 0, free: 0 };
+
+  const rows = await prisma.prediction.findMany({
+    where: { id: { in: state.createdIds } },
+    include: { match: true },
+  });
+  const assignments = planConfidenceTiers(
+    rows.map((prediction) => ({
+      id: prediction.id,
+      confidence: prediction.confidence,
+      publishedAt: prediction.publishedAt,
+      vipEligible: state.vipEligibleById.get(prediction.id) ?? true,
+    }))
+  );
+  for (const assignment of assignments) {
+    await prisma.prediction.update({
+      where: { id: assignment.id },
+      data: { confidence: assignment.confidence, isFree: assignment.isFree },
+    });
+  }
+
+  const published = rows.map((prediction) => {
+    const assignment = assignments.find((item) => item.id === prediction.id);
+    if (assignment) {
+      prediction.confidence = assignment.confidence;
+      prediction.isFree = assignment.isFree;
+    }
+    return prediction;
+  });
+  return {
+    published,
+    vip: published.filter((prediction) => !prediction.isFree).length,
+    free: published.filter((prediction) => prediction.isFree).length,
+  };
+}
+
+/**
+ * Background auto-sync: fetch, prepare, and incrementally publish each fixture.
+ * Safe to fire-and-forget — all failures are recorded in slate status.
+ */
+async function runAutoSlateAndPublish(): Promise<AutoSyncResult> {
+  setAutoSyncJobRunning(true);
+  const state = {
+    createdIds: [] as string[],
+    vipEligibleById: new Map<string, boolean>(),
+    skipped: { count: 0 },
+  };
+  const errors: string[] = [];
+
+  try {
+    const output = await runAutoSlate(new Date(), {
+      onItem: async (item) => {
+        try {
+          await publishSlateItem(item, state);
+        } catch (err) {
+          const reason = (err as Error)?.message ?? 'unknown error';
+          errors.push(`${item.homeTeam} vs ${item.awayTeam}: ${reason}`);
+          throw err;
+        }
+      },
+    });
+    const summary: AutoSlateSummary = { ...output.summary };
+    const matchFailures = (summary.diagnostics ?? []).filter((item) =>
+      item.startsWith('Skipped match:')
+    );
+    if (matchFailures.length) errors.push(...matchFailures);
+
+    if (summary.locked) {
+      recordAutoSyncResult(summary);
+      return { summary, count: 0, skippedCount: 0, message: 'Auto-sync already running.' };
+    }
+
+    const tiers = await finalizeAutoTiers(state);
+    summary.published = tiers.published.length;
+    summary.publishedCount = tiers.published.length;
+    summary.skipped = (summary.skipped ?? 0) + state.skipped.count;
+    summary.vip = tiers.vip;
+    summary.free = tiers.free;
+
+    if (tiers.published.length) void broadcastFreePicks(tiers.published);
+    const message = autoSyncMessage(summary, tiers.published.length, summary.skipped);
+    recordAutoSyncResult(summary, errors[0] ?? null);
+    return {
+      summary,
+      count: tiers.published.length,
+      skippedCount: summary.skipped,
+      message,
+    };
+  } catch (err) {
+    const reason = (err as Error)?.message ?? 'unknown error';
+    const summary: AutoSlateSummary = {
+      fetched: 0,
+      alreadyPublished: 0,
+      analysed: 0,
+      published: 0,
+      skipped: 0,
+      vip: 0,
+      free: 0,
+      notes: reason,
+      fetchedCount: 0,
+      filteredCount: 0,
+      publishedCount: 0,
+      diagnostics: [reason],
+    };
+    recordAutoSyncResult(summary, reason);
+    return { summary, count: 0, skippedCount: 0, message: `Auto-sync failed: ${reason}` };
+  } finally {
+    setAutoSyncJobRunning(false);
+  }
 }
 
 predictionsRouter.post(
   '/auto-sync',
   requireSystemOrAdmin,
-  async (req, res) => {
-    try {
-      const { summary, count, message } = await runAutoSlateAndPublish();
-      res.json({
-        summary,
-        message,
-        predictions: [],
-        count,
-        fetchedCount: summary.fetchedCount ?? summary.fetched,
-        filteredCount: summary.filteredCount ?? 0,
-        publishedCount: summary.publishedCount ?? summary.published,
-        skippedCount: summary.skipped ?? 0,
-        diagnostics: summary.diagnostics ?? [],
-        locked: summary.locked ?? false,
+  async (_req, res) => {
+    if (getSlateSyncStatus().running) {
+      return res.status(202).json({
+        started: false,
+        running: true,
+        message: 'Auto-sync already running. Refreshing slate...',
       });
-    } catch (err) {
-      res.status(502).json({ error: (err as Error).message });
     }
+
+    // Start the work first so the mutex flips before the response is sent, then
+    // return immediately — no AI/DB/network work blocks this HTTP request.
+    void runAutoSlateAndPublish();
+    return res.status(202).json({
+      started: true,
+      running: true,
+      message: 'Auto-sync started in background. Refreshing slate...',
+    });
   }
 );
 

@@ -29,6 +29,13 @@ function emptyApiResponse() {
   } as unknown as Response;
 }
 
+async function waitForAutoSyncIdle(): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (!getSlateSyncStatus().running) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 describe('autoDailySlate', () => {
   describe('isMajorLeague', () => {
     it('recognizes top-tier leagues', () => {
@@ -207,6 +214,8 @@ describe('autoDailySlate', () => {
       );
       expect(output.items[0].bodyOddsRaw).toBe('=');
       expect(output.items[0].goalTotalRaw).toBe('2+50');
+      expect(output.items[0].published).toBe(true);
+      expect(output.items[0].status).toBe('PUBLISHED');
       for (const item of output.items) {
         expect(parseMyanmarOdds(item.bodyOddsRaw ?? '')).not.toBeNull();
         expect(parseMyanmarOdds(item.goalTotalRaw ?? '')).not.toBeNull();
@@ -220,23 +229,26 @@ describe('autoDailySlate', () => {
       expect(res.status).toBe(401);
     });
 
-    it('returns an empty slate summary for an admin when no fixtures are fetched', async () => {
+    it('starts in the background and returns immediately for an admin', async () => {
       global.fetch = jest.fn().mockResolvedValue(emptyApiResponse());
       const admin = await adminToken();
       const res = await request(app)
         .post('/api/predictions/auto-sync')
         .set('Authorization', `Bearer ${admin}`);
-      expect(res.status).toBe(200);
-      expect(res.body.summary).toMatchObject({
+      expect(res.status).toBe(202);
+      expect(res.body).toMatchObject({
+        started: true,
+        running: true,
+        message: 'Auto-sync started in background. Refreshing slate...',
+      });
+
+      await waitForAutoSyncIdle();
+      const status = getSlateSyncStatus();
+      expect(status.running).toBe(false);
+      expect(status.lastResult).toMatchObject({
         fetched: expect.any(Number),
         analysed: 0,
       });
-      expect(res.body.count).toBe(0);
-      expect(res.body.message).toContain('Fetched');
-      expect(res.body).toHaveProperty('fetchedCount', expect.any(Number));
-      expect(res.body).toHaveProperty('filteredCount', expect.any(Number));
-      expect(res.body).toHaveProperty('publishedCount', expect.any(Number));
-      expect(res.body.diagnostics).toEqual(expect.any(Array));
     });
   });
 

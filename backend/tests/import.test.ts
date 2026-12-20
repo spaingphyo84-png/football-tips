@@ -1,4 +1,4 @@
-import { adminToken, app, createPrediction, request } from './helpers';
+import { adminToken, app, createPrediction, futureKickoff, request } from './helpers';
 
 const originalFetch = global.fetch;
 
@@ -628,7 +628,7 @@ describe("today's fixtures and auto-publish (football-data.org + Groq)", () => {
       league: `Gating League ${stamp}`,
       homeTeam: `Home ${index} ${stamp}`,
       awayTeam: `Away ${index} ${stamp}`,
-      kickoff: '2026-12-10T20:00:00Z',
+      kickoff: futureKickoff(),
       bodyOddsRaw: '0-50',
       bodySelection: 'HOME',
     }));
@@ -693,7 +693,7 @@ describe("today's fixtures and auto-publish (football-data.org + Groq)", () => {
             league: `Risky League ${stamp}`,
             homeTeam: `Safe Home ${stamp}`,
             awayTeam: `Safe Away ${stamp}`,
-            kickoff: '2026-12-11T20:00:00Z',
+            kickoff: futureKickoff(),
             bodyOddsRaw: '0-50',
             bodySelection: 'HOME',
           },
@@ -701,7 +701,7 @@ describe("today's fixtures and auto-publish (football-data.org + Groq)", () => {
             league: `Risky League ${stamp}`,
             homeTeam: `Risky Home ${stamp}`,
             awayTeam: `Risky Away ${stamp}`,
-            kickoff: '2026-12-11T22:00:00Z',
+            kickoff: futureKickoff(),
             bodyOddsRaw: '0-50',
             bodySelection: 'HOME',
           },

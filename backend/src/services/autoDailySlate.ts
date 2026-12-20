@@ -129,6 +129,7 @@ export interface AutoSlateSummary {
 // twice. A second caller while a sync is in-flight gets `locked: true` and an
 // empty item list instead of starting a parallel chain of AI calls.
 let slateSyncInFlight = false;
+let autoSyncJobRunning = false;
 let lastAutoSyncAt: Date | null = null;
 let lastAutoSyncSummary: AutoSlateSummary | null = null;
 let lastAutoSyncError: string | null = null;
@@ -138,19 +139,35 @@ export function isSlateSyncInFlight(): boolean {
   return slateSyncInFlight;
 }
 
+/** Keep status `running` until the whole background publish job has finished. */
+export function setAutoSyncJobRunning(value: boolean): void {
+  autoSyncJobRunning = value;
+}
+
 /** Status snapshot for the system-health endpoint. */
 export function getSlateSyncStatus(): {
+  running: boolean;
   inFlight: boolean;
   lastRunAt: string | null;
   lastError: string | null;
+  lastResult: AutoSlateSummary | null;
   summary: AutoSlateSummary | null;
 } {
   return {
+    running: autoSyncJobRunning || slateSyncInFlight,
     inFlight: slateSyncInFlight,
     lastRunAt: lastAutoSyncAt ? lastAutoSyncAt.toISOString() : null,
     lastError: lastAutoSyncError,
+    lastResult: lastAutoSyncSummary,
     summary: lastAutoSyncSummary,
   };
+}
+
+/** Record the final publish result so Admin UI can show exact progress/errors. */
+export function recordAutoSyncResult(summary: AutoSlateSummary, error: string | null = null): void {
+  lastAutoSyncSummary = summary;
+  lastAutoSyncError = error;
+  lastAutoSyncAt = new Date();
 }
 
 /** True when a Football Day already has NO published/pending matches (cold start). */
@@ -556,12 +573,24 @@ export interface PreparedSlateItem {
   goalTotalRaw?: string;
   goalTotalSide?: string;
   marketConsensus?: MarketConsensus | null;
+  /** Auto-synced items are publish-ready and need no manual approval. */
+  published?: boolean;
+  status?: string;
 }
 
 export interface AutoSlateOutput {
   summary: AutoSlateSummary;
   items: PreparedSlateItem[];
 }
+
+export interface AutoSlateRunOptions {
+  /** Called as soon as each fixture is prepared, so it can be published immediately. */
+  onItem?: (item: PreparedSlateItem) => Promise<void>;
+  batchSize?: number;
+  batchDelayMs?: number;
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
  * Run the full automated slate for today:
@@ -571,7 +600,10 @@ export interface AutoSlateOutput {
  *  4. derive Myanmar body/goal lines from international consensus
  *  5. prepare grounded items the caller auto-publishes (top 2-3 VIP).
  */
-export async function runAutoSlate(now: Date = new Date()): Promise<AutoSlateOutput> {
+export async function runAutoSlate(
+  now: Date = new Date(),
+  options: AutoSlateRunOptions = {}
+): Promise<AutoSlateOutput> {
   if (slateSyncInFlight) {
     const lockedSummary: AutoSlateSummary = {
       fetched: 0,
@@ -607,43 +639,57 @@ export async function runAutoSlate(now: Date = new Date()): Promise<AutoSlateOut
     const items: PreparedSlateItem[] = [];
     const analysed: SlateFixture[] = [];
     const failedMatches: string[] = [];
+    const batchSize = Math.max(1, options.batchSize ?? 3);
+    const batchDelayMs = Math.max(0, options.batchDelayMs ?? 300);
 
-    for (const fixture of incoming) {
-      try {
-        const consensus: MarketConsensus | null = fixture.consensus ?? null;
-        const conversion = convertConsensusToMyanmar(consensus);
+    // Bounded concurrency: 3 matches at a time, short pause between batches.
+    // Each prepared item is handed to `onItem` immediately so the caller can
+    // persist it before the rest of the slate finishes.
+    for (let index = 0; index < incoming.length; index += batchSize) {
+      const batch = incoming.slice(index, index + batchSize);
+      await Promise.all(
+        batch.map(async (fixture) => {
+          try {
+            const consensus: MarketConsensus | null = fixture.consensus ?? null;
+            const conversion = convertConsensusToMyanmar(consensus);
 
-        // A missing/partial market signal must NEVER drop a real fixture: fall
-        // back to neutral Myanmar lines and let the AI + team form decide.
-        // Both lines are validated with the exact parser used at publish time.
-        const bodyLine = canonicalMyanmarLine(conversion.body?.bodyLine, '=');
-        const totalLine = canonicalMyanmarLine(conversion.total?.totalLine, '2+50');
-        const goalTotalSide: 'OVER' | 'UNDER' =
-          conversion.total?.modifierPct != null
-            ? conversion.total.modifierPct >= 0
-              ? 'OVER'
-              : 'UNDER'
-            : 'OVER';
+            // A missing/partial market signal must NEVER drop a real fixture:
+            // fall back to neutral Myanmar lines and let AI + team form decide.
+            const bodyLine = canonicalMyanmarLine(conversion.body?.bodyLine, '=');
+            const totalLine = canonicalMyanmarLine(conversion.total?.totalLine, '2+50');
+            const goalTotalSide: 'OVER' | 'UNDER' =
+              conversion.total?.modifierPct != null
+                ? conversion.total.modifierPct >= 0
+                  ? 'OVER'
+                  : 'UNDER'
+                : 'OVER';
 
-        items.push({
-          league: fixture.league,
-          homeTeam: fixture.homeTeam,
-          awayTeam: fixture.awayTeam,
-          kickoff: kickoffIso(fixture.kickoff),
-          favoriteSide: conversion.favoriteSide ?? '',
-          bodyOddsRaw: bodyLine,
-          bodySelection: conversion.body ? conversion.favoriteSide ?? undefined : undefined,
-          goalTotalRaw: totalLine,
-          goalTotalSide,
-          marketConsensus: consensus ?? null,
-        });
-        analysed.push(fixture);
-      } catch (err) {
-        const label = `${fixture.homeTeam} vs ${fixture.awayTeam}`;
-        const reason = (err as Error)?.message ?? 'unknown error';
-        failedMatches.push(`${label}: ${reason}`);
-        console.warn(`[auto-slate] skipped ${label}: ${reason}`);
-      }
+            const item: PreparedSlateItem = {
+              league: fixture.league,
+              homeTeam: fixture.homeTeam,
+              awayTeam: fixture.awayTeam,
+              kickoff: kickoffIso(fixture.kickoff),
+              favoriteSide: conversion.favoriteSide ?? '',
+              bodyOddsRaw: bodyLine,
+              bodySelection: conversion.body ? conversion.favoriteSide ?? undefined : undefined,
+              goalTotalRaw: totalLine,
+              goalTotalSide,
+              marketConsensus: consensus ?? null,
+              published: true,
+              status: 'PUBLISHED',
+            };
+            items.push(item);
+            analysed.push(fixture);
+            if (options.onItem) await options.onItem(item);
+          } catch (err) {
+            const label = `${fixture.homeTeam} vs ${fixture.awayTeam}`;
+            const reason = (err as Error)?.message ?? 'unknown error';
+            failedMatches.push(`${label}: ${reason}`);
+            console.warn(`[auto-slate] skipped ${label}: ${reason}`);
+          }
+        })
+      );
+      if (index + batchSize < incoming.length && batchDelayMs > 0) await sleep(batchDelayMs);
     }
 
     const summary: AutoSlateSummary = {

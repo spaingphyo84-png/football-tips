@@ -1,3 +1,4 @@
+import { footballDayEnd } from '../src/utils/bettingDay';
 import { adminToken, app, createPrediction, futureKickoff, request } from './helpers';
 
 async function createMatch(token: string, league: string) {
@@ -146,5 +147,43 @@ describe('Predictions CRUD, settlement and stats', () => {
       .set('Authorization', `Bearer ${admin}`);
     expect(after.body.prediction.resultStatus).toBe('VOID');
     expect(after.body.prediction.profitUnits).toBe(0);
+  });
+
+  it('shows active fixtures outside the football day but hides stale and voided ones', async () => {
+    const stamp = Date.now();
+    const justAfterCycle = new Date(footballDayEnd(new Date()).getTime() + 60 * 60 * 1000);
+    const stale = new Date(Date.now() + 48 * 60 * 60 * 1000);
+
+    const active = await createPrediction(admin, {
+      league: `Active Window ${stamp}`,
+      homeTeam: `Active Home ${stamp}`,
+      awayTeam: `Active Away ${stamp}`,
+      kickoff: justAfterCycle.toISOString(),
+      isFree: true,
+    });
+    const tooFar = await createPrediction(admin, {
+      league: `Stale Window ${stamp}`,
+      homeTeam: `Stale Home ${stamp}`,
+      awayTeam: `Stale Away ${stamp}`,
+      kickoff: stale.toISOString(),
+      isFree: true,
+    });
+    const voided = await createPrediction(admin, {
+      league: `Void Window ${stamp}`,
+      homeTeam: `Void Home ${stamp}`,
+      awayTeam: `Void Away ${stamp}`,
+      kickoff: futureKickoff(),
+      isFree: true,
+    });
+    await request(app)
+      .patch(`/api/matches/${voided.matchId}/result`)
+      .set('Authorization', `Bearer ${admin}`)
+      .send({ status: 'VOID' });
+
+    const feed = await request(app).get('/api/predictions');
+    const ids = feed.body.predictions.map((prediction: any) => prediction.id);
+    expect(ids).toContain(active.id);
+    expect(ids).not.toContain(tooFar.id);
+    expect(ids).not.toContain(voided.id);
   });
 });

@@ -61,11 +61,29 @@ interface SlateResponse {
   skippedCount?: number;
   locked?: boolean;
 }
+interface AutoSyncLastResult {
+  fetched: number;
+  analysed: number;
+  published: number;
+  skipped: number;
+  vip: number;
+  free: number;
+  fetchedCount?: number;
+  filteredCount?: number;
+  publishedCount?: number;
+  diagnostics?: string[];
+}
 interface SystemHealthResponse {
   status: string;
   db: { matches: number; predictions: number; payments: number; users: number };
   storageBytesApprox: number;
-  autoSync: { inFlight: boolean; lastRunAt: string | null; lastError: string | null };
+  autoSync: {
+    running: boolean;
+    inFlight: boolean;
+    lastRunAt: string | null;
+    lastError: string | null;
+    lastResult?: AutoSyncLastResult | null;
+  };
   dbMaintenance: { lastRunAt: string | null };
   checkedAt?: string;
 }
@@ -372,11 +390,69 @@ function SystemHealthPanel() {
   );
 }
 
+function formatAutoSyncResult(result: AutoSyncLastResult): string {
+  const fetched = result.fetchedCount ?? result.fetched;
+  const filtered = result.filteredCount ?? 0;
+  const published = result.publishedCount ?? result.published;
+  const reason = result.diagnostics?.slice(0, 2).join(' ') ?? '';
+  return (
+    `Fetched ${fetched} fixture(s); filtered ${filtered}; analysed ${result.analysed}; ` +
+    `published ${published} (${result.vip} VIP / ${result.free} FREE); skipped ${result.skipped}.` +
+    (reason ? ` ${reason}` : '')
+  );
+}
+
 function DailyMaintenancePanel() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
+
+  useEffect(() => {
+    if (!syncing) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const health = await api.get<SystemHealthResponse>('/api/admin/system-health');
+        if (cancelled) return;
+        const sync = health.autoSync;
+        if (sync?.running) {
+          setMessage('Syncing matches in background...');
+          return;
+        }
+        setSyncing(false);
+        void queryClient.invalidateQueries({ queryKey: ['predictions'] });
+        void queryClient.invalidateQueries({ queryKey: ['teasers'] });
+        void queryClient.invalidateQueries({ queryKey: ['adminPredictions'] });
+        void queryClient.invalidateQueries({ queryKey: ['adminMatches'] });
+        void queryClient.invalidateQueries({ queryKey: ['stats'] });
+        void queryClient.invalidateQueries({ queryKey: ['history'] });
+        void queryClient.invalidateQueries({ queryKey: ['systemHealth'] });
+        if (sync?.lastError) {
+          setError(`Auto-sync failed: ${sync.lastError}`);
+          setMessage(null);
+        } else if (sync?.lastResult) {
+          setError(null);
+          setMessage(formatAutoSyncResult(sync.lastResult));
+        } else {
+          setError(null);
+          setMessage('Auto-sync finished.');
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setSyncing(false);
+          setError((err as Error).message);
+        }
+      }
+    };
+    const timer = window.setInterval(() => void poll(), 3000);
+    void poll();
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [syncing, queryClient]);
 
   const invalidateAll = () => {
     void queryClient.invalidateQueries({ queryKey: ['predictions'] });
@@ -419,32 +495,11 @@ function DailyMaintenancePanel() {
 
   const slateMutation = useMutation({
     mutationFn: () => api.post<SlateResponse>('/api/predictions/auto-sync'),
-    onSuccess: (data) => {
+    onSuccess: () => {
       setError(null);
-      if (data.locked) {
-        setMessage(t('admin.maintenance.slateLocked'));
-        return;
-      }
-      const sum = data.summary;
-      const backendMessage = data.message?.trim();
-      if (backendMessage) {
-        setMessage(backendMessage);
-      } else if (sum && (sum.published > 0 || sum.analysed > 0)) {
-        setMessage(
-          t('admin.maintenance.slateDone', {
-            fetched: data.fetchedCount ?? sum.fetched,
-            published: data.publishedCount ?? sum.published,
-            vip: sum.vip,
-            free: sum.free,
-            skipped: sum.skipped,
-          })
-        );
-      } else {
-        setMessage(
-          `Fetched ${data.fetchedCount ?? sum?.fetched ?? 0} fixture(s); filtered ${data.filteredCount ?? 0}; published ${data.publishedCount ?? 0}.`
-        );
-      }
-      invalidateAll();
+      setMessage('Syncing matches in background...');
+      setSyncing(true);
+      void queryClient.invalidateQueries({ queryKey: ['systemHealth'] });
     },
     onError: (err) =>
       setError(t('admin.maintenance.slateError', { message: (err as Error).message })),
