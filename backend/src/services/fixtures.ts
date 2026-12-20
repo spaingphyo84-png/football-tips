@@ -75,3 +75,30 @@ export async function fetchTodayFixtures(now: Date = new Date()): Promise<Fixtur
       : `No upcoming fixtures found for ${dateFrom} to ${dateTo}.`,
   };
 }
+
+/**
+ * Fetch football-data.org's current/upcoming fixtures with NO date filter.
+ * The API returns today's and next upcoming matches automatically, so this is
+ * immune to local/server clock drift.
+ */
+export async function fetchCurrentFixtures(): Promise<FixturesResult> {
+  const apiKey = requiredApiKey();
+  const url = `${env.football.apiBase}/matches`;
+  const result = await fetchJsonWithRetry(url, { headers: { 'X-Auth-Token': apiKey } });
+  if (!result.ok || result.data == null) {
+    const detail = (result.error ?? result.text) || 'unknown error';
+    throw new Error(`football-data.org request failed (${result.status ?? 'network'}): ${detail}`);
+  }
+
+  // `now` is intentionally not used for filtering; keep only scheduled/timed
+  // matches and let the caller apply a clock-independent 36h window.
+  const fixtures = normalizeMatches(result.data, new Date(0));
+  return {
+    fixtures,
+    provider: 'football-data.org',
+    usedFallback: false,
+    notes: fixtures.length
+      ? `Current football-data.org slate (no date filter).`
+      : `No upcoming fixtures returned by football-data.org.`,
+  };
+}

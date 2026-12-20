@@ -55,12 +55,16 @@ interface BookmakerOdds {
   handicapSide: LineSide;
 }
 
-interface EspnEvent {
+export interface EspnEvent {
   homeTeam: string;
   awayTeam: string;
   league: string;
   kickoff: string | null;
   odds: BookmakerOdds[];
+  /** ESPN status slug, e.g. "pre"/"in"/"post". */
+  status?: string;
+  /** True when ESPN marks the event as completed. */
+  completed?: boolean;
 }
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -192,6 +196,95 @@ export async function fetchUpcomingEspnEvents(
   return parseEspnScoreboard(result.data);
 }
 
+/** ESPN league slugs covered by the auto-daily slate. */
+export const ESPN_LEAGUE_SLUGS = [
+  'eng.1',
+  'esp.1',
+  'ita.1',
+  'ger.1',
+  'fra.1',
+  'uefa.champions',
+  'uefa.europa',
+  'eng.2',
+  'ned.1',
+  'por.1',
+  'usa.1',
+];
+
+export interface EspnScoreboardSnapshot {
+  /** All parsed events from the current ESPN scoreboards, across every endpoint. */
+  events: EspnEvent[];
+  /**
+   * A clock-independent reference time derived from the ESPN payload itself
+   * (its own event/day timestamps), used to measure the "next 36 hours" window.
+   */
+  anchor: Date | null;
+  /** Endpoints that returned parseable data, for diagnostics. */
+  sources: string[];
+  /** Human-readable endpoint failures, for diagnostics. */
+  errors: string[];
+}
+
+function anchorFromEspnPayload(data: any, events: EspnEvent[]): Date | null {
+  const candidates: number[] = [];
+  for (const event of events) {
+    const state = (event.status ?? '').toLowerCase();
+    if (state === 'post') continue;
+    if (!event.kickoff) continue;
+    const time = new Date(event.kickoff).getTime();
+    if (!Number.isNaN(time)) candidates.push(time);
+  }
+  const payloadDay = data?.day?.date ?? data?.date;
+  if (typeof payloadDay === 'string') {
+    const time = new Date(payloadDay).getTime();
+    if (!Number.isNaN(time)) candidates.push(time);
+  }
+  return candidates.length ? new Date(Math.min(...candidates)) : null;
+}
+
+/**
+ * Fetch ESPN's CURRENT scoreboard slate for every covered league (plus the
+ * global `all` scoreboard) WITHOUT a `?dates=` parameter. ESPN then returns its
+ * own active/upcoming matchday, which keeps the engine correct even when the
+ * server clock is days/months/years out of sync with the real world.
+ */
+export async function fetchEspnCurrentScoreboards(): Promise<EspnScoreboardSnapshot> {
+  const base = env.football.espnApiBase.replace(/[?#].*$/, '').replace(/\/scoreboard$/i, '');
+  const soccerBase = base.endsWith('/soccer') ? base : base.replace(/\/all$/i, '');
+  const allScoreboard = env.football.espnApiBase.split('?')[0].replace(/\/$/, '');
+  const endpoints = [
+    ...ESPN_LEAGUE_SLUGS.map((slug) => ({ slug, url: `${soccerBase}/${slug}/scoreboard` })),
+    { slug: 'all', url: allScoreboard },
+  ];
+
+  const events: EspnEvent[] = [];
+  const anchors: number[] = [];
+  const sources: string[] = [];
+  const errors: string[] = [];
+
+  for (const endpoint of endpoints) {
+    const result = await fetchJsonWithRetry(endpoint.url, {
+      headers: { Accept: 'application/json' },
+    });
+    if (!result.ok || result.data == null) {
+      errors.push(`${endpoint.slug}: HTTP ${result.status ?? 'network'}`);
+      continue;
+    }
+    const parsed = parseEspnScoreboard(result.data);
+    const anchor = anchorFromEspnPayload(result.data, parsed);
+    if (anchor) anchors.push(anchor.getTime());
+    events.push(...parsed);
+    sources.push(endpoint.slug);
+  }
+
+  return {
+    events,
+    anchor: anchors.length ? new Date(Math.min(...anchors)) : null,
+    sources,
+    errors,
+  };
+}
+
 export function parseEspnScoreboard(data: any): EspnEvent[] {
   const events = Array.isArray(data?.events) ? data.events : [];
   const result: EspnEvent[] = [];
@@ -225,6 +318,8 @@ export function parseEspnScoreboard(data: any): EspnEvent[] {
       ),
       kickoff: typeof event?.date === 'string' ? event.date : typeof competition?.date === 'string' ? competition.date : null,
       odds,
+      status: String(competition?.status?.type?.state ?? event?.status?.type?.state ?? competition?.status?.type?.name ?? event?.status?.type?.name ?? ''),
+      completed: Boolean(competition?.status?.type?.completed ?? event?.status?.type?.completed ?? false),
     });
   }
 

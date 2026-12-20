@@ -1141,11 +1141,19 @@ async function runAutoSlateAndPublish(): Promise<{
   summary: AutoSlateSummary;
   count: number;
   skippedCount: number;
+  message: string;
 }> {
   const output = await runAutoSlate();
   const summary: AutoSlateSummary = { ...output.summary };
 
-  if (summary.locked) return { summary, count: 0, skippedCount: 0 };
+  if (summary.locked) {
+    return {
+      summary,
+      count: 0,
+      skippedCount: 0,
+      message: 'Auto-sync already in progress; this run was skipped.',
+    };
+  }
 
   if (output.items.length) {
     const prepared = await prepareAutoPublishItems(output.items, true);
@@ -1156,15 +1164,30 @@ async function runAutoSlateAndPublish(): Promise<{
     const skipped = created.filter((prediction) => prediction.isSkipped);
 
     summary.published = published.length;
+    summary.publishedCount = published.length;
     summary.skipped = skipped.length;
     summary.vip = published.filter((prediction) => !prediction.isFree).length;
     summary.free = published.filter((prediction) => prediction.isFree).length;
 
     void broadcastFreePicks(published);
-    return { summary, count: published.length, skippedCount: skipped.length };
+
+    const fetchedCount = summary.fetchedCount ?? summary.fetched;
+    const filteredCount = summary.filteredCount ?? 0;
+    const diagnostics = summary.diagnostics?.slice(0, 5).join(' ') ?? '';
+    const message =
+      `Fetched ${fetchedCount} fixture(s); filtered ${filteredCount}; analysed ${summary.analysed}; ` +
+      `published ${published.length} (${summary.vip} VIP / ${summary.free} FREE); skipped ${skipped.length}.` +
+      (diagnostics ? ` ${diagnostics}` : '');
+    return { summary, count: published.length, skippedCount: skipped.length, message };
   }
 
-  return { summary, count: 0, skippedCount: 0 };
+  const fetchedCount = summary.fetchedCount ?? summary.fetched;
+  const filteredCount = summary.filteredCount ?? 0;
+  const diagnostics = summary.diagnostics?.slice(0, 5).join(' ') ?? '';
+  const message =
+    `Fetched ${fetchedCount} fixture(s); filtered ${filteredCount}; analysed ${summary.analysed}; ` +
+    `published 0.` + (diagnostics ? ` ${diagnostics}` : '');
+  return { summary, count: 0, skippedCount: 0, message };
 }
 
 predictionsRouter.post(
@@ -1172,12 +1195,17 @@ predictionsRouter.post(
   requireSystemOrAdmin,
   async (req, res) => {
     try {
-      const { summary, count } = await runAutoSlateAndPublish();
+      const { summary, count, message } = await runAutoSlateAndPublish();
       res.json({
         summary,
+        message,
         predictions: [],
         count,
+        fetchedCount: summary.fetchedCount ?? summary.fetched,
+        filteredCount: summary.filteredCount ?? 0,
+        publishedCount: summary.publishedCount ?? summary.published,
         skippedCount: summary.skipped ?? 0,
+        diagnostics: summary.diagnostics ?? [],
         locked: summary.locked ?? false,
       });
     } catch (err) {

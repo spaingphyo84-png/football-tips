@@ -157,6 +157,42 @@ describe('autoDailySlate', () => {
         analysed: 0,
       });
     });
+
+    it('keeps real ESPN fixtures when the server clock is years out of sync', async () => {
+      const payload = {
+        day: { date: '2099-06-15' },
+        events: [
+          {
+            date: '2099-06-15T19:00:00Z',
+            status: { type: { state: 'pre', completed: false } },
+            competitions: [
+              {
+                league: { name: 'Premier League' },
+                status: { type: { state: 'pre', completed: false } },
+                competitors: [
+                  { homeAway: 'home', team: { displayName: 'Arsenal' } },
+                  { homeAway: 'away', team: { displayName: 'Chelsea' } },
+                ],
+                odds: [],
+              },
+            ],
+          },
+        ],
+      };
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify(payload),
+      } as unknown as Response);
+
+      const output = await runAutoSlate(new Date('2001-01-01T00:00:00Z'));
+      expect(output.summary.fetchedCount).toBeGreaterThan(0);
+      expect(output.items).toEqual(
+        expect.arrayContaining([expect.objectContaining({ homeTeam: 'Arsenal', awayTeam: 'Chelsea' })])
+      );
+      expect(output.items[0].bodyOddsRaw).toBe('0=');
+      expect(output.items[0].goalTotalRaw).toBe('2+50');
+    });
   });
 
   describe('POST /api/predictions/auto-sync', () => {
@@ -177,6 +213,11 @@ describe('autoDailySlate', () => {
         analysed: 0,
       });
       expect(res.body.count).toBe(0);
+      expect(res.body.message).toContain('Fetched');
+      expect(res.body).toHaveProperty('fetchedCount', expect.any(Number));
+      expect(res.body).toHaveProperty('filteredCount', expect.any(Number));
+      expect(res.body).toHaveProperty('publishedCount', expect.any(Number));
+      expect(res.body.diagnostics).toEqual(expect.any(Array));
     });
   });
 

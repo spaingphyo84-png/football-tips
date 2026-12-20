@@ -1,9 +1,10 @@
 import { env } from '../config/env';
 import { prisma } from '../lib/prisma';
-import { fetchTodayFixtures } from './fixtures';
+import { fetchCurrentFixtures } from './fixtures';
 import {
-  fetchUpcomingEspnEvents,
+  fetchEspnCurrentScoreboards,
   type MarketConsensus,
+  type EspnEvent,
   type LineSide,
   type TotalSide,
 } from './marketConsensus';
@@ -26,6 +27,9 @@ import { footballDayStart, footballDayEnd, bettingCycleLabel } from '../utils/be
  */
 
 export const SLATE_MAX_FIXTURES = 25;
+
+/** Rolling window (hours) used instead of the server clock to keep the slate fresh. */
+export const SLATE_UPCOMING_WINDOW_HOURS = 36;
 
 const MAJOR_LEAGUE_KEYWORDS = [
   'premier league',
@@ -58,6 +62,12 @@ export interface SlateFetchResult {
   provider: string;
   usedFallback: boolean;
   notes?: string;
+  /** Raw provider records collected before filtering/dedupe. */
+  fetchedCount: number;
+  /** Records dropped by status / window / dedupe filters. */
+  filteredCount: number;
+  /** Short human-readable diagnostics for the Admin UI. */
+  diagnostics: string[];
 }
 
 export interface MyanmarBody {
@@ -88,6 +98,14 @@ export interface AutoSlateSummary {
   free: number;
   notes?: string;
   locked?: boolean;
+  /** Raw provider records collected (pre-filter). */
+  fetchedCount?: number;
+  /** Provider records dropped by status/window/dedupe filters. */
+  filteredCount?: number;
+  /** Matches actually published. */
+  publishedCount?: number;
+  /** Short human-readable diagnostics for the Admin UI. */
+  diagnostics?: string[];
 }
 
 // ---- In-flight mutex ----
@@ -267,82 +285,177 @@ export function convertConsensusToMyanmar(consensus: MarketConsensus | null): Od
   return { favoriteSide, body, total };
 }
 
-async function fetchSlateFixtures(now: Date): Promise<SlateFetchResult> {
+const WINDOW_BACKTRACK_MS = 2 * 60 * 60 * 1000;
+
+/** ESPN says a match is finished when it is post/final/complete or marked completed. */
+function isFinishedEvent(event: EspnEvent): boolean {
+  const state = (event.status ?? '').toLowerCase();
+  return (
+    state === 'post' ||
+    state === 'final' ||
+    state === 'complete' ||
+    state === 'completed' ||
+    event.completed === true
+  );
+}
+
+/**
+ * Reference "now" derived exclusively from provider payloads — never from the
+ * server clock. This is what makes the slate immune to clock drift: a server
+ * whose year is wrong still anchors on the match times ESPN itself returned.
+ */
+function providerAnchor(espnAnchor: Date | null, kickoffs: string[]): Date | null {
+  const candidates: number[] = [];
+  if (espnAnchor) candidates.push(espnAnchor.getTime());
+  for (const kickoff of kickoffs) {
+    const time = new Date(kickoff).getTime();
+    if (!Number.isNaN(time)) candidates.push(time);
+  }
+  return candidates.length ? new Date(Math.min(...candidates)) : null;
+}
+
+function withinUpcomingWindow(kickoff: string, anchor: Date | null): boolean {
+  if (!anchor) return false;
+  const time = new Date(kickoff).getTime();
+  if (Number.isNaN(time)) return false;
+  return time >= anchor.getTime() - WINDOW_BACKTRACK_MS &&
+    time <= anchor.getTime() + SLATE_UPCOMING_WINDOW_HOURS * 60 * 60 * 1000;
+}
+
+/** Map an ESPN event (with odds/status) to a slate fixture. */
+function slateFromEspnEvent(event: EspnEvent): SlateFixture | null {
+  if (!event.homeTeam || !event.awayTeam || !event.kickoff) return null;
+  return {
+    externalId: `espn-${event.homeTeam}-${event.awayTeam}-${event.kickoff}`,
+    league: event.league,
+    homeTeam: event.homeTeam,
+    awayTeam: event.awayTeam,
+    kickoff: event.kickoff,
+    consensus: buildConsensusFromEvent(event),
+  };
+}
+
+function espnEventMatchesFixture(event: EspnEvent, fixture: SlateFixture): boolean {
+  const homeMatch =
+    normalizeTeamName(event.homeTeam) === normalizeTeamName(fixture.homeTeam) ||
+    event.homeTeam.toLowerCase() === fixture.homeTeam.toLowerCase();
+  const awayMatch =
+    normalizeTeamName(event.awayTeam) === normalizeTeamName(fixture.awayTeam) ||
+    event.awayTeam.toLowerCase() === fixture.awayTeam.toLowerCase();
+  return homeMatch && awayMatch;
+}
+
+async function fetchSlateFixtures(_now: Date): Promise<SlateFetchResult> {
   const provider: string[] = [];
-  const notes: string[] = [];
+  const diagnostics: string[] = [];
 
-  let espn: SlateFixture[] = [];
-  let footballData: SlateFixture[] = [];
+  // ESPN's CURRENT scoreboard, with NO ?dates= parameter. ESPN decides which
+  // matchday is active, so server clock drift can never empty the slate.
+  const snapshot = await fetchEspnCurrentScoreboards().catch((err: Error) => ({
+    events: [] as EspnEvent[],
+    anchor: null as Date | null,
+    sources: [] as string[],
+    errors: [`ESPN fetch failed: ${err.message}`],
+  }));
 
-  // Fetch fixtures for BOTH today's AND tomorrow's UTC date so the entire
-  // Myanmar Football Day (12:00 PM MMT today -> 11:59 AM MMT tomorrow,
-  // = 05:30 UTC today -> 05:30 UTC tomorrow) is covered, including late-night
-  // European kickoffs that land just after midnight MMT.
-  const todayUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
-  const tomorrowUtc = new Date(todayUtc.getTime() + 24 * 60 * 60 * 1000);
-  const coverage: [Date, Date] = [todayUtc, tomorrowUtc];
+  if (snapshot.sources.length) {
+    provider.push('ESPN current scoreboards');
+    diagnostics.push(`ESPN sources: ${snapshot.sources.join(', ')}`);
+  }
+  if (snapshot.errors.length) diagnostics.push(`ESPN errors: ${snapshot.errors.slice(0, 4).join(' | ')}`);
 
-  try {
-    const espnEvents = await fetchUpcomingEspnEvents(now, coverage);
-    espn = espnEvents
-      .filter((event) => isMajorLeague(event.league))
-      .map((event) => ({
-        externalId: `espn-${event.homeTeam}-${event.awayTeam}-${event.kickoff ?? ''}`,
-        league: event.league,
-        homeTeam: event.homeTeam,
-        awayTeam: event.awayTeam,
-        kickoff: event.kickoff ?? new Date().toISOString(),
-      }));
-    if (espn.length) provider.push('ESPN scoreboard/odds');
-  } catch (err) {
-    notes.push(`ESPN unavailable: ${(err as Error).message}`);
+  // Anchor on ESPN's own timestamps (or event timestamps), not the server clock.
+  const anchor = providerAnchor(
+    snapshot.anchor,
+    snapshot.events.filter((event) => !isFinishedEvent(event)).map((event) => event.kickoff ?? '')
+  );
+  if (anchor) diagnostics.push(`Provider time anchor: ${anchor.toISOString()}`);
+
+  const espn: SlateFixture[] = [];
+  const espnSeen = new Set<string>();
+  for (const event of snapshot.events) {
+    if (isFinishedEvent(event)) continue;
+    if (!isMajorLeague(event.league)) continue;
+    if (!event.kickoff || !withinUpcomingWindow(event.kickoff, anchor)) continue;
+    const key = compoundMatchKey(event.homeTeam, event.awayTeam, event.kickoff);
+    if (espnSeen.has(key)) continue;
+    espnSeen.add(key);
+    const fixture = slateFromEspnEvent(event);
+    if (fixture) espn.push(fixture);
   }
 
+  let footballData: SlateFixture[] = [];
+  let rawFdCount = 0;
   if (env.football.apiKey.trim()) {
     try {
-      // football-data helper already spans today -> tomorrow UTC; extend it to
-      // tomorrow's full UTC day to also catch 0x kickoffs of the Football Day.
-      const fd = await fetchTodayFixtures(now);
+      // No date filter: football-data.org returns today's/upcoming matches itself.
+      const fd = await fetchCurrentFixtures();
+      rawFdCount = fd.fixtures.length;
       footballData = fd.fixtures
         .filter((fixture) => isMajorLeague(fixture.league))
-        .map((fixture) => ({
-          externalId: fixture.externalId,
-          league: fixture.league,
-          homeTeam: fixture.homeTeam,
-          awayTeam: fixture.awayTeam,
-          kickoff: fixture.kickoff,
-        }));
-      if (footballData.length) provider.push('football-data.org');
+        .filter((fixture) => {
+          const time = new Date(fixture.kickoff).getTime();
+          if (Number.isNaN(time)) return false;
+          if (!anchor) return true; // no ESPN anchor -> trust provider's own slate
+          return withinUpcomingWindow(fixture.kickoff, anchor);
+        })
+        .map((fixture) => {
+          const espnMatch = snapshot.events.find((event) => espnEventMatchesFixture(event, fixture));
+          return {
+            externalId: fixture.externalId,
+            league: fixture.league,
+            homeTeam: fixture.homeTeam,
+            awayTeam: fixture.awayTeam,
+            kickoff: fixture.kickoff,
+            consensus: espnMatch ? buildConsensusFromEvent(espnMatch) : null,
+          };
+        });
+      provider.push('football-data.org');
+      diagnostics.push(`football-data.org returned ${rawFdCount} match(es)`);
     } catch (err) {
-      notes.push(`football-data unavailable: ${(err as Error).message}`);
+      diagnostics.push(`football-data unavailable: ${(err as Error).message}`);
     }
   } else {
-    notes.push('FOOTBALL_DATA_API_KEY not configured');
+    diagnostics.push('FOOTBALL_DATA_API_KEY not configured');
   }
 
-  // Merge: prefer football-data (cleaner names) but keep ESPN entries that are
-  // not already represented by name + Football Day.
+  // Merge: prefer the entry carrying ESPN odds when the same fixture appears in
+  // both providers.
   const seen = new Set<string>();
   const merged: SlateFixture[] = [];
   for (const fixture of [...footballData, ...espn]) {
     const key = compoundMatchKey(fixture.homeTeam, fixture.awayTeam, kickoffIso(fixture.kickoff));
+    const existingIndex = merged.findIndex(
+      (item) => compoundMatchKey(item.homeTeam, item.awayTeam, kickoffIso(item.kickoff)) === key
+    );
+    if (existingIndex >= 0) {
+      if (fixture.consensus && !merged[existingIndex].consensus) merged[existingIndex] = fixture;
+      continue;
+    }
     if (seen.has(key)) continue;
     seen.add(key);
     merged.push(fixture);
   }
 
-  const usedFallback = provider.length === 0;
+  const sampleLeagues = [...new Set(merged.map((fixture) => fixture.league))].slice(0, 5);
+  if (sampleLeagues.length) diagnostics.push(`Sample leagues: ${sampleLeagues.join(', ')}`);
+
+  const fetchedCount = snapshot.events.length + rawFdCount;
+  const usedFallback = merged.length === 0;
   return {
     fixtures: merged,
     provider: [...new Set(provider)].join(' + ') || 'none',
     usedFallback,
-    notes: notes.filter(Boolean).join(' ') || undefined,
+    notes: diagnostics.join(' ') || undefined,
+    fetchedCount,
+    filteredCount: Math.max(0, fetchedCount - merged.length),
+    diagnostics,
   };
 }
 
-async function alreadyPublishedKeys(now: Date): Promise<Set<string>> {
-  const start = footballDayStart(now);
-  const end = footballDayEnd(now);
+async function alreadyPublishedKeys(reference: Date): Promise<Set<string>> {
+  const start = footballDayStart(reference);
+  const end = footballDayEnd(reference);
   const matches = await prisma.match.findMany({
     where: { kickoff: { gte: start, lte: end } },
     select: { homeTeam: true, awayTeam: true, kickoff: true },
@@ -456,7 +569,13 @@ export async function runAutoSlate(now: Date = new Date()): Promise<AutoSlateOut
   lastAutoSyncError = null;
   try {
     const fetched = await fetchSlateFixtures(now);
-    const publishedKeys = await alreadyPublishedKeys(now);
+    // Anchor dedupe on the provider's own kickoff time, not the server clock,
+    // so a drifted server cannot re-publish the same Football Day twice.
+    const kickoffTimes = fetched.fixtures
+      .map((fixture) => new Date(fixture.kickoff).getTime())
+      .filter((time) => !Number.isNaN(time));
+    const reference = kickoffTimes.length ? new Date(Math.min(...kickoffTimes)) : now;
+    const publishedKeys = await alreadyPublishedKeys(reference);
 
     const incoming = fetched.fixtures
       .filter((fixture) => !publishedKeys.has(fixtureKey(fixture)))
@@ -466,28 +585,19 @@ export async function runAutoSlate(now: Date = new Date()): Promise<AutoSlateOut
     const analysed: SlateFixture[] = [];
 
     for (const fixture of incoming) {
-      let consensus: MarketConsensus | null = fixture.consensus ?? null;
-
-      // Build a lightweight consensus from ESPN odds if not already attached.
-      if (!consensus) {
-        consensus = await buildConsensusFromEspn(fixture).catch(() => null);
-      }
-
+      const consensus: MarketConsensus | null = fixture.consensus ?? null;
       const conversion = convertConsensusToMyanmar(consensus);
 
-      // Win-rate quality gate: skip coin-flip / low-conviction fixtures so only
-      // high-edge matches (clear consensus favourite) reach the feed.
-      if (!isHighEdgeFixture(consensus)) continue;
-
-      // Skip fixtures with no convertible market signal.
-      if (!conversion.body && !conversion.total) continue;
-
-      const goalTotalSide: 'OVER' | 'UNDER' | undefined =
+      // A missing/partial market signal must NEVER drop a real fixture: fall
+      // back to neutral Myanmar lines and let the AI + team form decide.
+      const bodyLine = conversion.body?.bodyLine ?? '0=';
+      const totalLine = conversion.total?.totalLine ?? '2+50';
+      const goalTotalSide: 'OVER' | 'UNDER' =
         conversion.total?.modifierPct != null
           ? conversion.total.modifierPct >= 0
             ? 'OVER'
             : 'UNDER'
-          : undefined;
+          : 'OVER';
 
       items.push({
         league: fixture.league,
@@ -495,9 +605,9 @@ export async function runAutoSlate(now: Date = new Date()): Promise<AutoSlateOut
         awayTeam: fixture.awayTeam,
         kickoff: kickoffIso(fixture.kickoff),
         favoriteSide: conversion.favoriteSide ?? '',
-        bodyOddsRaw: conversion.body?.bodyLine,
+        bodyOddsRaw: bodyLine,
         bodySelection: conversion.body ? conversion.favoriteSide ?? undefined : undefined,
-        goalTotalRaw: conversion.total?.totalLine,
+        goalTotalRaw: totalLine,
         goalTotalSide,
         marketConsensus: consensus ?? null,
       });
@@ -509,10 +619,14 @@ export async function runAutoSlate(now: Date = new Date()): Promise<AutoSlateOut
       alreadyPublished: fetched.fixtures.length - incoming.length,
       analysed: analysed.length,
       published: 0,
-      skipped: fetched.fixtures.length - incoming.length,
+      skipped: 0,
       vip: 0,
       free: 0,
       notes: fetched.notes,
+      fetchedCount: fetched.fetchedCount,
+      filteredCount: fetched.filteredCount,
+      publishedCount: 0,
+      diagnostics: fetched.diagnostics,
     };
     lastAutoSyncSummary = summary;
 
@@ -544,19 +658,10 @@ function kickoffIso(value: string): string {
   return Number.isNaN(date.getTime()) ? new Date().toISOString() : date.toISOString();
 }
 
-async function buildConsensusFromEspn(fixture: SlateFixture): Promise<MarketConsensus | null> {
+function buildConsensusFromEvent(event: EspnEvent): MarketConsensus | null {
   try {
-    const events = await fetchUpcomingEspnEvents();
-    const event = events.find(
-      (item) =>
-        (item.homeTeam.toLowerCase() === fixture.homeTeam.toLowerCase() &&
-          item.awayTeam.toLowerCase() === fixture.awayTeam.toLowerCase()) ||
-        normalizeTeamName(item.homeTeam) === normalizeTeamName(fixture.homeTeam) ||
-        normalizeTeamName(item.awayTeam) === normalizeTeamName(fixture.awayTeam)
-    );
-    if (!event || event.odds.length === 0) return null;
-
     const book = event.odds[0];
+    if (!book) return null;
     const implied = {
       home: book.home != null ? 1 / book.home : 0,
       draw: book.draw != null ? 1 / book.draw : 0,
@@ -573,10 +678,10 @@ async function buildConsensusFromEspn(fixture: SlateFixture): Promise<MarketCons
     const handicapSide = book.handicapSide;
 
     return {
-      homeTeam: fixture.homeTeam,
-      awayTeam: fixture.awayTeam,
-      league: fixture.league,
-      kickoff: fixture.kickoff,
+      homeTeam: event.homeTeam,
+      awayTeam: event.awayTeam,
+      league: event.league,
+      kickoff: event.kickoff ?? new Date().toISOString(),
       odds: {
         home: book.home,
         draw: book.draw,
