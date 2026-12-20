@@ -253,6 +253,16 @@ const en: Record<string, string> = {
     'Checked {checked} finished fixtures, updated {matched} match(es), settled {settled} prediction(s). Track Record is up to date.',
   'admin.maintenance.checkNone': 'No new finished matches matched our published fixtures yet.',
   'admin.maintenance.checkError': 'Auto-sync failed: {message}',
+  'admin.maintenance.slate': '🤖 Auto-Sync Today\'s Matches',
+  'admin.maintenance.slating': 'Auto-syncing today\'s matches…',
+  'admin.maintenance.slateDone':
+    'Fetched {fetched} fixture(s); auto-published {published} (VIP {vip}, FREE {free}), skipped {skipped}.',
+  'admin.maintenance.slateNone': 'No upcoming major-league fixtures to auto-publish today.',
+  'admin.maintenance.slateError': 'Auto-sync slate failed: {message}',
+  'admin.maintenance.clearPending': '🗑️ Clear Pending Matches',
+  'admin.maintenance.clearingPending': 'Clearing pending matches…',
+  'admin.maintenance.clearPendingDone': 'Removed {matches} pending match(es) and {predictions} prediction(s).',
+  'admin.maintenance.clearPendingNone': 'No pending (unstarted) matches in this football day to clear.',
 
   'admin.predictions.new': 'New prediction',
   'admin.predictions.edit': 'Edit prediction',
@@ -693,6 +703,16 @@ const my: Record<string, string> = {
     'ပြီးဆုံးပွဲ {checked} ပွဲ စစ်ပြီး၊ ပွဲ {matched} ပွဲ ပြင်ဆင်ကာ အကြံပြုချက် {settled} ခု အပြီးသတ်ပြီးပါပြီ။ မှတ်တမ်းအသစ်ဖြစ်သွားပါပြီ။',
   'admin.maintenance.checkNone': 'ကျွန်ုပ်တို့ ထုတ်ဝေထားသော ပွဲများနှင့် ကိုက်ညီသော ပြီးဆုံးပွဲ အသစ် မတွေ့သေးပါ။',
   'admin.maintenance.checkError': 'Auto-Sync မအောင်မြင်ပါ- {message}',
+  'admin.maintenance.slate': '🤖 ယနေ့ပွဲများကို Auto-Sync လုပ်ရန်',
+  'admin.maintenance.slating': 'ယနေ့ပွဲများ အလိုအလျောက် ရယူနေသည်…',
+  'admin.maintenance.slateDone':
+    'ပွဲ {fetched} ပွဲ ရယူပြီး {published} ပွဲ ထုတ်ဝေခဲ့ပြီး (VIP {vip}, FREE {free})၊ ကျော် {skipped} ပွဲ။',
+  'admin.maintenance.slateNone': 'ယနေ့ Auto-ထုတ်ဝေရန် ထိပ်တန်းလိဂ် ပွဲအသစ် မရှိပါ။',
+  'admin.maintenance.slateError': 'Auto-Sync slate မအောင်မြင်ပါ- {message}',
+  'admin.maintenance.clearPending': '🗑️ ဆိုင်းငံ့နေသော ပွဲများကို ရှင်းလင်းရန်',
+  'admin.maintenance.clearingPending': 'ဆိုင်းငံ့နေသော ပွဲများ ရှင်းလင်းနေသည်…',
+  'admin.maintenance.clearPendingDone': 'ဆိုင်းငံ့ပွဲ {matches} ပွဲနှင့် အကြံပြုချက် {predictions} ခုကို ဖယ်ရှားပြီးပါပြီ။',
+  'admin.maintenance.clearPendingNone': 'ယနေ့ဘောလုံးနေ့တွင် ရှင်းလင်းရန် စတင်မည့် (ဆိုင်းငံ့) ပွဲ မရှိပါ။',
 
   'admin.predictions.new': 'အကြံပြုချက် အသစ်',
   'admin.predictions.edit': 'အကြံပြုချက် ပြင်ရန်',

@@ -1,6 +1,7 @@
 import { env } from '../config/env';
 import { prisma } from '../lib/prisma';
 import { runResultCheck } from './autoSettlement';
+import { runAutoSlate } from './autoDailySlate';
 import {
   bettingCycleLabel,
   footballDayEnd,
@@ -70,6 +71,62 @@ export async function expireVipUsers(now: Date = new Date()): Promise<VipExpiryS
     data: { role: 'FREE' },
   });
   return { expired: result.count };
+}
+
+// ---- 100% automated daily slate scheduler ----
+//
+// Myanmar odds ("555Mix") release new lines around 14:00 and 18:00 MMT; the
+// slate runner mirrors that twice-daily cadence. It is an in-process timer
+// (Render free-tier friendly) that reschedules itself to the next run time.
+const SLATE_RUN_TIMES_MMT = [14, 18];
+const MMT_OFFSET_MS = (6 * 60 + 30) * 60 * 1000;
+let slateTimer: NodeJS.Timeout | null = null;
+let slateRunning = false;
+
+async function safeAutoSlate(): Promise<void> {
+  if (slateRunning) return;
+  slateRunning = true;
+  try {
+    const output = await runAutoSlate();
+    log('slate', `Auto-slate scan for ${bettingCycleLabel()}: fetched ${output.summary.fetched}, analysed ${output.summary.analysed}, already published ${output.summary.alreadyPublished}.`);
+  } catch (err) {
+    log('slate', `Auto-slate failed: ${(err as Error).message}`);
+  } finally {
+    slateRunning = false;
+  }
+}
+
+function nextSlateRunMs(now: Date): number {
+  const candidates: number[] = [];
+  for (const hour of SLATE_RUN_TIMES_MMT) {
+    const runUtcMs =
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hour, 0, 0, 0) -
+      MMT_OFFSET_MS;
+    candidates.push(runUtcMs);
+  }
+  const todayNext = candidates.find((ms) => ms > now.getTime());
+  if (todayNext) return todayNext - now.getTime();
+  const tomorrow = new Date(now.getTime());
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+  const first =
+    Date.UTC(
+      tomorrow.getUTCFullYear(),
+      tomorrow.getUTCMonth(),
+      tomorrow.getUTCDate(),
+      SLATE_RUN_TIMES_MMT[0],
+      0,
+      0,
+      0
+    ) - MMT_OFFSET_MS;
+  return first - now.getTime();
+}
+
+function scheduleAutoSlate(): void {
+  const delay = Math.max(60 * 1000, nextSlateRunMs(new Date()) + 5000);
+  slateTimer = setTimeout(async () => {
+    await safeAutoSlate();
+    scheduleAutoSlate();
+  }, delay);
 }
 
 let resultTimer: NodeJS.Timeout | null = null;
@@ -144,10 +201,11 @@ export function startMaintenanceScheduler(): void {
   resultTimer = setInterval(() => void safeResultCheck(), intervalMs);
   vipExpiryTimer = setInterval(() => void safeVipExpiry(), 60 * 60 * 1000);
   scheduleDailyArchive();
+  scheduleAutoSlate();
 
   log(
     'scheduler',
-    `Started: archive at 12:00 MMT (05:30 UTC) daily, results every ${env.football.resultCheckIntervalMinutes} min, VIP expiry hourly.`
+    `Started: archive at 12:00 MMT (05:30 UTC) daily, results every ${env.football.resultCheckIntervalMinutes} min, VIP expiry hourly, daily slate at 14:00 & 18:00 MMT.`
   );
 }
 
@@ -155,8 +213,10 @@ export function stopMaintenanceScheduler(): void {
   if (resultTimer) clearInterval(resultTimer);
   if (archiveTimer) clearTimeout(archiveTimer);
   if (vipExpiryTimer) clearInterval(vipExpiryTimer);
+  if (slateTimer) clearTimeout(slateTimer);
   resultTimer = null;
   archiveTimer = null;
   vipExpiryTimer = null;
+  slateTimer = null;
   schedulerStarted = false;
 }

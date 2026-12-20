@@ -169,6 +169,17 @@ function espnDateRange(kickoff: string | null | undefined, now: Date): string {
   return `${format(day(-1))}-${format(day(1))}`;
 }
 
+export async function fetchUpcomingEspnEvents(now: Date = new Date()): Promise<EspnEvent[]> {
+  const url = `${env.football.espnApiBase}?dates=${espnDateRange(null, now)}&limit=1000&status=scheduled`;
+  const response = await fetch(url, {
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!response.ok) throw new Error(`ESPN upcoming scoreboard request failed (${response.status})`);
+  const data = await response.json().catch(() => null);
+  return parseEspnScoreboard(data);
+}
+
 export function parseEspnScoreboard(data: any): EspnEvent[] {
   const events = Array.isArray(data?.events) ? data.events : [];
   const result: EspnEvent[] = [];

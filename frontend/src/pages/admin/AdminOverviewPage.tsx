@@ -35,6 +35,23 @@ interface ResultCheckResponse {
   unmatched: number;
   notes?: string;
 }
+interface SlateResponse {
+  summary?: {
+    fetched: number;
+    alreadyPublished: number;
+    analysed: number;
+    published: number;
+    skipped: number;
+    vip: number;
+    free: number;
+  };
+  count?: number;
+  skippedCount?: number;
+}
+interface ClearPendingResponse {
+  deletedMatches?: number;
+  deletedPredictions?: number;
+}
 
 interface PaymentAccountsResponse { accounts: PaymentAccounts }
 interface PlansResponse { plans: Plan[] }
@@ -289,7 +306,52 @@ function DailyMaintenancePanel() {
       setError(t('admin.maintenance.checkError', { message: (err as Error).message })),
   });
 
-  const pending = archiveMutation.isPending || checkMutation.isPending;
+  const slateMutation = useMutation({
+    mutationFn: () => api.post<SlateResponse>('/api/predictions/auto-sync'),
+    onSuccess: (data) => {
+      setError(null);
+      const sum = data.summary;
+      if (sum && (sum.published > 0 || sum.analysed > 0)) {
+        setMessage(
+          t('admin.maintenance.slateDone', {
+            fetched: sum.fetched,
+            published: sum.published,
+            vip: sum.vip,
+            free: sum.free,
+            skipped: sum.skipped,
+          })
+        );
+      } else {
+        setMessage(t('admin.maintenance.slateNone'));
+      }
+      invalidateAll();
+    },
+    onError: (err) =>
+      setError(t('admin.maintenance.slateError', { message: (err as Error).message })),
+  });
+
+  const clearPendingMutation = useMutation({
+    mutationFn: () => api.post<ClearPendingResponse>('/api/matches/clear-pending'),
+    onSuccess: (data) => {
+      setError(null);
+      setMessage(
+        (data.deletedMatches ?? 0) > 0
+          ? t('admin.maintenance.clearPendingDone', {
+              matches: data.deletedMatches ?? 0,
+              predictions: data.deletedPredictions ?? 0,
+            })
+          : t('admin.maintenance.clearPendingNone')
+      );
+      invalidateAll();
+    },
+    onError: (err) => setError((err as Error).message),
+  });
+
+  const pending =
+    archiveMutation.isPending ||
+    checkMutation.isPending ||
+    slateMutation.isPending ||
+    clearPendingMutation.isPending;
 
   return (
     <section className="card space-y-4 p-5">
@@ -323,6 +385,29 @@ function DailyMaintenancePanel() {
           {checkMutation.isPending
             ? t('admin.maintenance.checking')
             : t('admin.maintenance.check')}
+        </button>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => slateMutation.mutate()}
+          disabled={pending}
+        >
+          {slateMutation.isPending
+            ? t('admin.maintenance.slating')
+            : t('admin.maintenance.slate')}
+        </button>
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          className="btn btn-ghost border border-rose-200 text-rose-600 dark:border-rose-800/60 dark:text-rose-300"
+          onClick={() => clearPendingMutation.mutate()}
+          disabled={pending}
+        >
+          {clearPendingMutation.isPending
+            ? t('admin.maintenance.clearingPending')
+            : t('admin.maintenance.clearPending')}
         </button>
       </div>
 

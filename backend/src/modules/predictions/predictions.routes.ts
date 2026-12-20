@@ -26,6 +26,7 @@ import { broadcastFreePicks } from '../../services/telegram';
 import { resolveMarketConsensus, type MarketConsensus } from '../../services/marketConsensus';
 import { applyMarketAlignment } from '../../utils/marketAlignment';
 import { env } from '../../config/env';
+import { runAutoSlate, type AutoSlateSummary } from '../../services/autoDailySlate';
 
 export const predictionsRouter = Router();
 
@@ -347,6 +348,112 @@ function preparePublishItem(raw: any, index: number): PreparedImportItem {
 }
 
 const AUTO_SKIP_CONFIDENCE = 72;
+
+async function prepareAutoPublishItems(
+  rawItems: any[],
+  allowMissingOdds: boolean
+): Promise<PreparedImportItem[]> {
+  const prepared: PreparedImportItem[] = [];
+  const ANALYSIS_CHUNK_SIZE = 5;
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  for (let start = 0; start < rawItems.length; start += ANALYSIS_CHUNK_SIZE) {
+    const chunk = rawItems.slice(start, start + ANALYSIS_CHUNK_SIZE);
+    const chunkPrepared = await Promise.all(
+      chunk.map(async (raw: any, offset: number) => {
+        const index = start + offset;
+        const label = `Match ${index + 1}`;
+        const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
+
+        const league = text(raw?.league);
+        const homeTeam = text(raw?.homeTeam);
+        const awayTeam = text(raw?.awayTeam);
+        if (!league || !homeTeam || !awayTeam) {
+          throw importError(`${label}: league, homeTeam and awayTeam are required`);
+        }
+
+        const kickoff = new Date(String(raw?.kickoff ?? ''));
+        if (Number.isNaN(kickoff.getTime())) throw importError(`${label}: invalid kickoff`);
+
+        const bodyOddsRaw = cleanMyanmarOddsRaw(raw?.bodyOddsRaw) || null;
+        const goalTotalRaw = cleanMyanmarOddsRaw(raw?.goalTotalRaw) || null;
+        if (!allowMissingOdds && !bodyOddsRaw && !goalTotalRaw) {
+          throw importError(`${label}: enter Myanmar body odds or goal total odds`);
+        }
+        if (bodyOddsRaw && !parseMyanmarOdds(bodyOddsRaw)) {
+          throw importError(`${label}: invalid Myanmar body odds`);
+        }
+        if (goalTotalRaw && !parseMyanmarOdds(goalTotalRaw)) {
+          throw importError(`${label}: invalid Myanmar goal total odds`);
+        }
+
+        const favoriteSide =
+          raw?.favoriteSide === 'AWAY' ? 'AWAY' : raw?.favoriteSide === 'HOME' ? 'HOME' : undefined;
+        const bodySelection =
+          raw?.bodySelection === 'AWAY'
+            ? 'AWAY'
+            : raw?.bodySelection === 'HOME'
+              ? 'HOME'
+              : favoriteSide ?? 'HOME';
+        const goalTotalSide = raw?.goalTotalSide === 'UNDER' ? 'UNDER' : 'OVER';
+
+        const draft = await generatePredictionDraft({
+          league,
+          homeTeam,
+          awayTeam,
+          kickoff: kickoff.toISOString(),
+          bodyOddsRaw: bodyOddsRaw ?? undefined,
+          favoriteSide,
+          bodySelection: bodyOddsRaw ? bodySelection : undefined,
+          goalTotalRaw: goalTotalRaw ?? undefined,
+          goalTotalSide: goalTotalRaw ? goalTotalSide : undefined,
+          marketConsensus: consensusOverride(raw?.marketConsensus),
+        });
+
+        // No body line available: never publish a handicap pick without one.
+        const tipType =
+          draft.tipType === 'ASIAN_HANDICAP' && !bodyOddsRaw ? 'HOME_WIN' : draft.tipType;
+        const alignedSelection =
+          draft.bodySelection === 'HOME' || draft.bodySelection === 'AWAY'
+            ? draft.bodySelection
+            : draft.selectedSide === 'HOME' || draft.selectedSide === 'AWAY'
+              ? draft.selectedSide
+              : bodySelection;
+        const alignedGoalSide =
+          draft.goalTotalSide === 'OVER' || draft.goalTotalSide === 'UNDER'
+            ? draft.goalTotalSide
+            : draft.selectedSide === 'OVER' || draft.selectedSide === 'UNDER'
+              ? draft.selectedSide
+              : goalTotalSide;
+
+        return preparePublishItem(
+          {
+            league,
+            homeTeam,
+            awayTeam,
+            kickoff: kickoff.toISOString(),
+            tipType,
+            tip: draft.tip,
+            confidence: draft.confidence,
+            analysis: draft.analysis,
+            predictedScore: draft.predictedScore,
+            recommendedPick: draft.recommendedPick,
+            isFree: false,
+            vipEligible: draft.vipEligible,
+            bodyOddsRaw: bodyOddsRaw ?? undefined,
+            bodySelection: bodyOddsRaw ? alignedSelection : undefined,
+            goalTotalRaw: goalTotalRaw ?? undefined,
+            goalTotalSide: goalTotalRaw ? alignedGoalSide : undefined,
+          },
+          index
+        );
+      })
+    );
+    prepared.push(...chunkPrepared);
+
+    if (start + ANALYSIS_CHUNK_SIZE < rawItems.length) await sleep(1500);
+  }
+  return prepared;
+}
 
 const FREE_CONFIDENCE_MIN = 65;
 const FREE_CONFIDENCE_MAX = 74;
@@ -932,107 +1039,9 @@ predictionsRouter.post(
       return;
     }
     const allowMissingOdds = req.body?.allowMissingOdds === true;
-
-    const prepared: PreparedImportItem[] = [];
+    let prepared: PreparedImportItem[];
     try {
-      const ANALYSIS_CHUNK_SIZE = 5;
-      const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-      for (let start = 0; start < items.length; start += ANALYSIS_CHUNK_SIZE) {
-        const chunk = items.slice(start, start + ANALYSIS_CHUNK_SIZE);
-        const chunkPrepared = await Promise.all(
-          chunk.map(async (raw: any, offset: number) => {
-            const index = start + offset;
-            const label = `Match ${index + 1}`;
-            const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
-
-            const league = text(raw?.league);
-            const homeTeam = text(raw?.homeTeam);
-            const awayTeam = text(raw?.awayTeam);
-            if (!league || !homeTeam || !awayTeam) {
-              throw importError(`${label}: league, homeTeam and awayTeam are required`);
-            }
-
-            const kickoff = new Date(String(raw?.kickoff ?? ''));
-            if (Number.isNaN(kickoff.getTime())) throw importError(`${label}: invalid kickoff`);
-
-            const bodyOddsRaw = cleanMyanmarOddsRaw(raw?.bodyOddsRaw) || null;
-            const goalTotalRaw = cleanMyanmarOddsRaw(raw?.goalTotalRaw) || null;
-            if (!allowMissingOdds && !bodyOddsRaw && !goalTotalRaw) {
-              throw importError(`${label}: enter Myanmar body odds or goal total odds`);
-            }
-            if (bodyOddsRaw && !parseMyanmarOdds(bodyOddsRaw)) {
-              throw importError(`${label}: invalid Myanmar body odds`);
-            }
-            if (goalTotalRaw && !parseMyanmarOdds(goalTotalRaw)) {
-              throw importError(`${label}: invalid Myanmar goal total odds`);
-            }
-
-            const favoriteSide =
-              raw?.favoriteSide === 'AWAY' ? 'AWAY' : raw?.favoriteSide === 'HOME' ? 'HOME' : undefined;
-            const bodySelection =
-              raw?.bodySelection === 'AWAY'
-                ? 'AWAY'
-                : raw?.bodySelection === 'HOME'
-                  ? 'HOME'
-                  : favoriteSide ?? 'HOME';
-            const goalTotalSide = raw?.goalTotalSide === 'UNDER' ? 'UNDER' : 'OVER';
-
-            const draft = await generatePredictionDraft({
-              league,
-              homeTeam,
-              awayTeam,
-              kickoff: kickoff.toISOString(),
-              bodyOddsRaw: bodyOddsRaw ?? undefined,
-              favoriteSide,
-              bodySelection: bodyOddsRaw ? bodySelection : undefined,
-              goalTotalRaw: goalTotalRaw ?? undefined,
-              goalTotalSide: goalTotalRaw ? goalTotalSide : undefined,
-              marketConsensus: consensusOverride(raw?.marketConsensus),
-            });
-
-            // No body line available: never publish a handicap pick without one.
-            const tipType =
-              draft.tipType === 'ASIAN_HANDICAP' && !bodyOddsRaw ? 'HOME_WIN' : draft.tipType;
-            const alignedSelection =
-              draft.bodySelection === 'HOME' || draft.bodySelection === 'AWAY'
-                ? draft.bodySelection
-                : draft.selectedSide === 'HOME' || draft.selectedSide === 'AWAY'
-                  ? draft.selectedSide
-                  : bodySelection;
-            const alignedGoalSide =
-              draft.goalTotalSide === 'OVER' || draft.goalTotalSide === 'UNDER'
-                ? draft.goalTotalSide
-                : draft.selectedSide === 'OVER' || draft.selectedSide === 'UNDER'
-                  ? draft.selectedSide
-                  : goalTotalSide;
-
-            return preparePublishItem(
-              {
-                league,
-                homeTeam,
-                awayTeam,
-                kickoff: kickoff.toISOString(),
-                tipType,
-                tip: draft.tip,
-                confidence: draft.confidence,
-                analysis: draft.analysis,
-                predictedScore: draft.predictedScore,
-                recommendedPick: draft.recommendedPick,
-                isFree: false,
-                vipEligible: draft.vipEligible,
-                bodyOddsRaw: bodyOddsRaw ?? undefined,
-                bodySelection: bodyOddsRaw ? alignedSelection : undefined,
-                goalTotalRaw: goalTotalRaw ?? undefined,
-                goalTotalSide: goalTotalRaw ? alignedGoalSide : undefined,
-              },
-              index
-            );
-          })
-        );
-        prepared.push(...chunkPrepared);
-
-        if (start + ANALYSIS_CHUNK_SIZE < items.length) await sleep(1500);
-      }
+      prepared = await prepareAutoPublishItems(items, allowMissingOdds);
     } catch (err) {
       const status = (err as ApiError).status === 400 ? 400 : 502;
       res.status(status).json({ error: (err as Error).message });
@@ -1058,6 +1067,52 @@ predictionsRouter.post(
       });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
+    }
+  }
+);
+
+// ---- Admin: 100% automated daily slate ----
+//
+// Manual trigger for the Auto-Sync engine. The Admin Dashboard calls this to
+// ingest today's slate on demand; an in-process scheduler also fires it twice
+// daily (14:00 & 18:00 MMT). Runs free-tier friendly (no external queue).
+predictionsRouter.post(
+  '/auto-sync',
+  authenticate,
+  requireRole('ADMIN'),
+  async (req, res) => {
+    try {
+      const output = await runAutoSlate();
+      const summary: AutoSlateSummary = { ...output.summary };
+
+      // Auto-publish immediately: top 2-3 highest-conviction picks become VIP,
+      // the rest FREE, exactly like the screenshot auto-publish path.
+      if (output.items.length) {
+        const prepared = await prepareAutoPublishItems(output.items, true);
+        const created = await createPreparedBatch(prepared, {
+          skipBelowConfidence: AUTO_SKIP_CONFIDENCE,
+        });
+        const published = created.filter((prediction) => !prediction.isSkipped);
+        const skipped = created.filter((prediction) => prediction.isSkipped);
+
+        summary.published = published.length;
+        summary.skipped = skipped.length;
+        summary.vip = published.filter((prediction) => !prediction.isFree).length;
+        summary.free = published.filter((prediction) => prediction.isFree).length;
+
+        void broadcastFreePicks(published);
+        res.json({
+          summary,
+          predictions: published.map((prediction) => serializePrediction(prediction, true)),
+          count: published.length,
+          skippedCount: skipped.length,
+        });
+        return;
+      }
+
+      res.json({ summary, predictions: [], count: 0 });
+    } catch (err) {
+      res.status(502).json({ error: (err as Error).message });
     }
   }
 );

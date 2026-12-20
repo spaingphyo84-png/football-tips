@@ -1,0 +1,177 @@
+import {
+  spreadToMyanmarBody,
+  totalToMyanmarGoal,
+  convertConsensusToMyanmar,
+  isMajorLeague,
+  runAutoSlate,
+} from '../src/services/autoDailySlate';
+import type { MarketConsensus } from '../src/services/marketConsensus';
+import { adminToken, app, request } from './helpers';
+
+const originalFetch = global.fetch;
+
+afterEach(() => {
+  global.fetch = originalFetch;
+});
+
+function emptyApiResponse() {
+  return {
+    ok: true,
+    text: async () => '',
+    json: async () => ({}),
+  } as unknown as Response;
+}
+
+describe('autoDailySlate', () => {
+  describe('isMajorLeague', () => {
+    it('recognizes top-tier leagues', () => {
+      expect(isMajorLeague('Premier League')).toBe(true);
+      expect(isMajorLeague('La Liga')).toBe(true);
+      expect(isMajorLeague('Serie A')).toBe(true);
+      expect(isMajorLeague('Bundesliga')).toBe(true);
+      expect(isMajorLeague('Ligue 1')).toBe(true);
+      expect(isMajorLeague('UEFA Champions League')).toBe(true);
+      expect(isMajorLeague('Europa League')).toBe(true);
+      expect(isMajorLeague('Championship')).toBe(true);
+    });
+
+    it('rejects minor leagues', () => {
+      expect(isMajorLeague('Myanmar National League')).toBe(false);
+      expect(isMajorLeague('Liga MX U20')).toBe(false);
+    });
+  });
+
+  describe('spreadToMyanmarBody', () => {
+    it('maps a level line to "="', () => {
+      expect(spreadToMyanmarBody(0, 'HOME')).toEqual({
+        bodyLine: '=',
+        goalLine: 0,
+        modifierPct: 0,
+      });
+    });
+
+    it('maps a half-ball favorite line to integer line + modifier', () => {
+      expect(spreadToMyanmarBody(1.5, 'HOME', false)).toEqual({
+        bodyLine: '1-50',
+        goalLine: 1,
+        modifierPct: -50,
+      });
+    });
+
+    it('maps underdog back to a plus line', () => {
+      expect(spreadToMyanmarBody(0.5, 'HOME', true)).toEqual({
+        bodyLine: '0+50',
+        goalLine: 0,
+        modifierPct: 50,
+      });
+    });
+
+    it('returns null without a valid favorite side', () => {
+      expect(spreadToMyanmarBody(1, null, false)).toBeNull();
+    });
+  });
+
+  describe('totalToMyanmarGoal', () => {
+    it('maps an Over 2.5 total to "2+50"', () => {
+      expect(totalToMyanmarGoal(2.5, 'OVER')).toEqual({
+        totalLine: '2+50',
+        goalLine: 2,
+        modifierPct: 50,
+      });
+    });
+
+    it('maps an Under 3 total to "3-0"', () => {
+      expect(totalToMyanmarGoal(3, 'UNDER')).toEqual({
+        totalLine: '3-0',
+        goalLine: 3,
+        modifierPct: 0,
+      });
+    });
+
+    it('returns null for an unknown side', () => {
+      expect(totalToMyanmarGoal(2.5, null)).toBeNull();
+    });
+  });
+
+  describe('convertConsensusToMyanmar', () => {
+    const consensus: MarketConsensus = {
+      homeTeam: 'Arsenal',
+      awayTeam: 'Chelsea',
+      league: 'Premier League',
+      kickoff: '2026-12-20T20:00:00Z',
+      odds: {
+        home: 1.6,
+        draw: 3.8,
+        away: 6.0,
+        over: 1.8,
+        under: 2.0,
+        totalLine: 2.5,
+        handicapLine: 1,
+        handicapSide: 'HOME',
+      },
+      implied: {
+        home: 0.62,
+        draw: 0.26,
+        away: 0.17,
+        over: 0.55,
+        under: 0.45,
+        totalLine: 2.5,
+        handicapLine: 1,
+        handicapSide: 'HOME',
+      },
+      bookmakers: ['ESPN'],
+      form: null,
+      webSnippet: null,
+      sources: ['ESPN'],
+      notes: null,
+    };
+
+    it('derives a body line for the favorite and an over/under goal line', () => {
+      const conv = convertConsensusToMyanmar(consensus);
+      expect(conv.favoriteSide).toBe('HOME');
+      expect(conv.body?.bodyLine).toBe('1-0');
+      expect(conv.total?.totalLine).toBe('2+50');
+    });
+
+    it('returns empty when consensus is missing', () => {
+      const conv = convertConsensusToMyanmar(null);
+      expect(conv).toEqual({ favoriteSide: null, body: null, total: null });
+    });
+  });
+
+  describe('runAutoSlate (no external network in test env)', () => {
+    it('returns a summary without throwing when fixtures are empty', async () => {
+      global.fetch = jest.fn().mockResolvedValue(emptyApiResponse());
+      const output = await runAutoSlate(new Date('2026-12-20T10:00:00Z'));
+      expect(output).toHaveProperty('summary');
+      expect(output).toHaveProperty('items');
+      expect(Array.isArray(output.items)).toBe(true);
+      expect(output.summary).toMatchObject({
+        fetched: expect.any(Number),
+        alreadyPublished: expect.any(Number),
+        analysed: 0,
+      });
+    });
+  });
+
+  describe('POST /api/predictions/auto-sync', () => {
+    it('forbids unauthenticated requests', async () => {
+      const res = await request(app).post('/api/predictions/auto-sync');
+      expect(res.status).toBe(401);
+    });
+
+    it('returns an empty slate summary for an admin when no fixtures are fetched', async () => {
+      global.fetch = jest.fn().mockResolvedValue(emptyApiResponse());
+      const admin = await adminToken();
+      const res = await request(app)
+        .post('/api/predictions/auto-sync')
+        .set('Authorization', `Bearer ${admin}`);
+      expect(res.status).toBe(200);
+      expect(res.body.summary).toMatchObject({
+        fetched: expect.any(Number),
+        analysed: 0,
+      });
+      expect(res.body.count).toBe(0);
+    });
+  });
+});

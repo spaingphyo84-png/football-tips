@@ -30,7 +30,8 @@ describe('Predictions CRUD, settlement and stats', () => {
       .send({ tip: 'Updated tip', confidence: 85 });
     expect(patch.status).toBe(200);
     expect(patch.body.prediction.tip).toBe('Updated tip');
-    expect(patch.body.prediction.confidence).toBe(85);
+    // VIP predictions are shaped into the 86-92 band (see shapeConfidenceForTier).
+    expect(patch.body.prediction.confidence).toBe(86);
 
     const del = await request(app)
       .delete(`/api/predictions/${prediction.id}`)
