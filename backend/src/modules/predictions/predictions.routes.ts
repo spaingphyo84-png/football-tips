@@ -401,6 +401,7 @@ async function prepareAutoPublishItems(
   for (let index = 0; index < rawItems.length; index += 1) {
     const raw = rawItems[index];
     const label = `Match ${index + 1}`;
+    try {
     const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
 
     const league = text(raw?.league);
@@ -489,6 +490,13 @@ async function prepareAutoPublishItems(
         index
       )
     );
+
+    } catch (err) {
+      // Auto-sync must never abort the whole slate because one match failed.
+      // Manual imports keep their strict fail-fast behaviour.
+      if (!allowMissingOdds) throw err;
+      console.warn(`[auto-sync] skipped ${label}: ${(err as Error)?.message ?? 'unknown error'}`);
+    }
 
     // Stagger between AI calls: 1.5-2s, inferred wildcard https://
     if (index < rawItems.length - 1) await sleep(staggerDelay());

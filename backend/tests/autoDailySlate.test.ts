@@ -7,8 +7,10 @@ import {
   isTodaysSlateEmpty,
   getSlateSyncStatus,
   isHighEdgeFixture,
+  canonicalMyanmarLine,
   resetLegacyOcrStats,
 } from '../src/services/autoDailySlate';
+import { parseMyanmarOdds } from '../src/utils/myanmarOdds';
 import { prisma } from '../src/lib/prisma';
 import type { MarketConsensus } from '../src/services/marketConsensus';
 import { adminToken, app, request } from './helpers';
@@ -95,6 +97,19 @@ describe('autoDailySlate', () => {
 
     it('returns null for an unknown side', () => {
       expect(totalToMyanmarGoal(2.5, null)).toBeNull();
+    });
+  });
+
+  describe('canonicalMyanmarLine', () => {
+    it('normalizes invalid level notation to "="', () => {
+      expect(canonicalMyanmarLine('0=', '=')).toBe('=');
+      expect(parseMyanmarOdds(canonicalMyanmarLine('0=', '='))).not.toBeNull();
+    });
+
+    it('keeps valid lines and rescues invalid fallbacks', () => {
+      expect(canonicalMyanmarLine('1+30', '=')).toBe('1+30');
+      expect(canonicalMyanmarLine(undefined, '0=')).toBe('=');
+      expect(canonicalMyanmarLine(undefined, '2+50')).toBe('2+50');
     });
   });
 
@@ -190,8 +205,12 @@ describe('autoDailySlate', () => {
       expect(output.items).toEqual(
         expect.arrayContaining([expect.objectContaining({ homeTeam: 'Arsenal', awayTeam: 'Chelsea' })])
       );
-      expect(output.items[0].bodyOddsRaw).toBe('0=');
+      expect(output.items[0].bodyOddsRaw).toBe('=');
       expect(output.items[0].goalTotalRaw).toBe('2+50');
+      for (const item of output.items) {
+        expect(parseMyanmarOdds(item.bodyOddsRaw ?? '')).not.toBeNull();
+        expect(parseMyanmarOdds(item.goalTotalRaw ?? '')).not.toBeNull();
+      }
     });
   });
 

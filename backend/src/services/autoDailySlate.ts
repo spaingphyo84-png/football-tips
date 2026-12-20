@@ -9,6 +9,7 @@ import {
   type TotalSide,
 } from './marketConsensus';
 import { normalizeTeamName } from '../utils/teamMatch';
+import { normalizeMyanmarOddsRaw } from '../utils/myanmarOdds';
 import { footballDayStart, footballDayEnd, bettingCycleLabel } from '../utils/bettingDay';
 
 /**
@@ -19,7 +20,7 @@ import { footballDayStart, footballDayEnd, bettingCycleLabel } from '../utils/be
  *      and football-data.org.
  *   2. Converts international spread/moneyline & total odds into standard
  *      Myanmar HDP (`bodyLine`) and Goal Line (`totalLine`) notation
- *      (e.g. `0=`, `0-50`, `1+30`, `2+50`, `3-40`).
+ *      (e.g. `=`, `=-85`, `0-50`, `1+30`, `2+50`, `3-40`).
  *   3. Deduplicates against fixtures already published today.
  *   4. Runs `generatePredictionDraft` (llama + strict market consensus) per
  *      fixture and auto-publishes, with the top 2-3 highest-conviction matches
@@ -248,6 +249,15 @@ export function totalToMyanmarGoal(
     goalLine,
     modifierPct: modPct === 0 ? 0 : sign === '-' ? -modPct : modPct,
   };
+}
+
+/**
+ * Return a line the strict Myanmar odds parser accepts. `'0='` is NOT valid —
+ * level is `'='` — so every generated/fallback line goes through the same
+ * parser used by the publish pipeline before it leaves this service.
+ */
+export function canonicalMyanmarLine(raw: string | null | undefined, fallback: string): string {
+  return normalizeMyanmarOddsRaw(raw) ?? normalizeMyanmarOddsRaw(fallback) ?? '=';
 }
 
 export interface ConsensusSelect {
@@ -596,35 +606,44 @@ export async function runAutoSlate(now: Date = new Date()): Promise<AutoSlateOut
 
     const items: PreparedSlateItem[] = [];
     const analysed: SlateFixture[] = [];
+    const failedMatches: string[] = [];
 
     for (const fixture of incoming) {
-      const consensus: MarketConsensus | null = fixture.consensus ?? null;
-      const conversion = convertConsensusToMyanmar(consensus);
+      try {
+        const consensus: MarketConsensus | null = fixture.consensus ?? null;
+        const conversion = convertConsensusToMyanmar(consensus);
 
-      // A missing/partial market signal must NEVER drop a real fixture: fall
-      // back to neutral Myanmar lines and let the AI + team form decide.
-      const bodyLine = conversion.body?.bodyLine ?? '0=';
-      const totalLine = conversion.total?.totalLine ?? '2+50';
-      const goalTotalSide: 'OVER' | 'UNDER' =
-        conversion.total?.modifierPct != null
-          ? conversion.total.modifierPct >= 0
-            ? 'OVER'
-            : 'UNDER'
-          : 'OVER';
+        // A missing/partial market signal must NEVER drop a real fixture: fall
+        // back to neutral Myanmar lines and let the AI + team form decide.
+        // Both lines are validated with the exact parser used at publish time.
+        const bodyLine = canonicalMyanmarLine(conversion.body?.bodyLine, '=');
+        const totalLine = canonicalMyanmarLine(conversion.total?.totalLine, '2+50');
+        const goalTotalSide: 'OVER' | 'UNDER' =
+          conversion.total?.modifierPct != null
+            ? conversion.total.modifierPct >= 0
+              ? 'OVER'
+              : 'UNDER'
+            : 'OVER';
 
-      items.push({
-        league: fixture.league,
-        homeTeam: fixture.homeTeam,
-        awayTeam: fixture.awayTeam,
-        kickoff: kickoffIso(fixture.kickoff),
-        favoriteSide: conversion.favoriteSide ?? '',
-        bodyOddsRaw: bodyLine,
-        bodySelection: conversion.body ? conversion.favoriteSide ?? undefined : undefined,
-        goalTotalRaw: totalLine,
-        goalTotalSide,
-        marketConsensus: consensus ?? null,
-      });
-      analysed.push(fixture);
+        items.push({
+          league: fixture.league,
+          homeTeam: fixture.homeTeam,
+          awayTeam: fixture.awayTeam,
+          kickoff: kickoffIso(fixture.kickoff),
+          favoriteSide: conversion.favoriteSide ?? '',
+          bodyOddsRaw: bodyLine,
+          bodySelection: conversion.body ? conversion.favoriteSide ?? undefined : undefined,
+          goalTotalRaw: totalLine,
+          goalTotalSide,
+          marketConsensus: consensus ?? null,
+        });
+        analysed.push(fixture);
+      } catch (err) {
+        const label = `${fixture.homeTeam} vs ${fixture.awayTeam}`;
+        const reason = (err as Error)?.message ?? 'unknown error';
+        failedMatches.push(`${label}: ${reason}`);
+        console.warn(`[auto-slate] skipped ${label}: ${reason}`);
+      }
     }
 
     const summary: AutoSlateSummary = {
@@ -632,14 +651,17 @@ export async function runAutoSlate(now: Date = new Date()): Promise<AutoSlateOut
       alreadyPublished: fetched.fixtures.length - incoming.length,
       analysed: analysed.length,
       published: 0,
-      skipped: 0,
+      skipped: failedMatches.length,
       vip: 0,
       free: 0,
       notes: fetched.notes,
       fetchedCount: fetched.fetchedCount,
       filteredCount: fetched.filteredCount,
       publishedCount: 0,
-      diagnostics: fetched.diagnostics,
+      diagnostics: [
+        ...fetched.diagnostics,
+        ...failedMatches.slice(0, 5).map((failure) => `Skipped match: ${failure}`),
+      ],
     };
     lastAutoSyncSummary = summary;
 
