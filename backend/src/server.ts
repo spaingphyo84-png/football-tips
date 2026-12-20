@@ -5,6 +5,20 @@ import { bootstrap } from './bootstrap';
 import { startMaintenanceScheduler, stopMaintenanceScheduler } from './services/maintenance';
 import { startTelegramPolling, stopTelegramPolling } from './services/telegram';
 
+// ---- Global unhandled-rejection / uncaught-exception safety guards ----
+//
+// An external API outage (ESPN, Football-Data, Groq) or an unexpected async
+// error must never crash the Node process. Log loudly and keep serving.
+process.on('unhandledRejection', (reason) => {
+  // eslint-disable-next-line no-console
+  console.error('[server] unhandledRejection:', reason);
+});
+
+process.on('uncaughtException', (error) => {
+  // eslint-disable-next-line no-console
+  console.error('[server] uncaughtException:', error);
+});
+
 async function main() {
   await bootstrap();
   const server = app.listen(env.port, () => {

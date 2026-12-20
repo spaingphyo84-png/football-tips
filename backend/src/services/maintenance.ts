@@ -1,7 +1,8 @@
 import { env } from '../config/env';
 import { prisma } from '../lib/prisma';
 import { runResultCheck } from './autoSettlement';
-import { runAutoSlate } from './autoDailySlate';
+import { runAutoSlate, isTodaysSlateEmpty, getSlateSyncStatus } from './autoDailySlate';
+import { runDbMaintenance, getLastMaintenanceStatus } from './dbMaintenance';
 import {
   bettingCycleLabel,
   footballDayEnd,
@@ -184,6 +185,45 @@ function scheduleDailyArchive(): void {
   }, delay);
 }
 
+// ---- Database auto-pruning timer (daily, aligned with the archive cycle) ----
+let dbMaintenanceTimer: NodeJS.Timeout | null = null;
+
+async function safeDbMaintenance(): Promise<void> {
+  try {
+    const summary = await runDbMaintenance();
+    log(
+      'db',
+      `Pruned ${summary.predictionsDeleted} old prediction(s), ${summary.paymentsDeleted} payment(s) (+${summary.receiptsRemoved} receipts removed), ${summary.orphanMatchesDeleted} orphan match(es).`
+    );
+  } catch (err) {
+    log('db', `DB maintenance failed: ${(err as Error).message}`);
+  }
+}
+
+function scheduleDbMaintenance(): void {
+  const next = nextFootballDayStart(new Date());
+  const delay = Math.max(1000, next.getTime() - Date.now() + 5 * 60 * 1000);
+  dbMaintenanceTimer = setTimeout(async () => {
+    await safeDbMaintenance();
+    scheduleDbMaintenance();
+  }, delay);
+}
+
+async function coldStartSlateCheck(): Promise<void> {
+  // On server start, if today's slate is empty, run the auto-sync once so a
+  // cold boot on Render does not leave the Home feed empty until 14:00 MMT.
+  // Publishing is delegated to the admin route (shared code path); the scan
+  // here warms the health/slate status and prepares the fixture list.
+  try {
+    if (await isTodaysSlateEmpty()) {
+      log('slate', 'Today\'s slate is empty; running cold-start auto-sync.');
+      await safeAutoSlate();
+    }
+  } catch (err) {
+    log('slate', `Cold-start slate check failed: ${(err as Error).message}`);
+  }
+}
+
 /**
  * Start the daily 12:00 PM MMT (05:30 UTC) archive job and the 15-minute result
  * checker. The archive timer is anchored to the Football Day boundary, not to
@@ -195,17 +235,20 @@ export function startMaintenanceScheduler(): void {
 
   void safeArchive();
   void safeVipExpiry();
+  void safeDbMaintenance();
   setTimeout(() => void safeResultCheck(), 5000);
+  setTimeout(() => void coldStartSlateCheck(), 8000);
 
   const intervalMs = Math.max(1, env.football.resultCheckIntervalMinutes) * 60 * 1000;
   resultTimer = setInterval(() => void safeResultCheck(), intervalMs);
   vipExpiryTimer = setInterval(() => void safeVipExpiry(), 60 * 60 * 1000);
   scheduleDailyArchive();
   scheduleAutoSlate();
+  scheduleDbMaintenance();
 
   log(
     'scheduler',
-    `Started: archive at 12:00 MMT (05:30 UTC) daily, results every ${env.football.resultCheckIntervalMinutes} min, VIP expiry hourly, daily slate at 14:00 & 18:00 MMT.`
+    `Started: archive at 12:00 MMT (05:30 UTC) daily, results every ${env.football.resultCheckIntervalMinutes} min, VIP expiry hourly, daily slate at 14:00 & 18:00 MMT, DB prune daily.`
   );
 }
 
@@ -214,9 +257,11 @@ export function stopMaintenanceScheduler(): void {
   if (archiveTimer) clearTimeout(archiveTimer);
   if (vipExpiryTimer) clearInterval(vipExpiryTimer);
   if (slateTimer) clearTimeout(slateTimer);
+  if (dbMaintenanceTimer) clearTimeout(dbMaintenanceTimer);
   resultTimer = null;
   archiveTimer = null;
   vipExpiryTimer = null;
   slateTimer = null;
+  dbMaintenanceTimer = null;
   schedulerStarted = false;
 }

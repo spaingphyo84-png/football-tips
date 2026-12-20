@@ -1,4 +1,5 @@
 import { env } from '../config/env';
+import { fetchJsonWithRetry } from '../utils/http';
 
 export interface Fixture {
   externalId?: string;
@@ -58,25 +59,13 @@ export async function fetchTodayFixtures(now: Date = new Date()): Promise<Fixtur
   const dateTo = tomorrow.toISOString().slice(0, 10);
   const url = `${env.football.apiBase}/matches?dateFrom=${dateFrom}&dateTo=${dateTo}`;
 
-  const response = await fetch(url, {
-    headers: { 'X-Auth-Token': apiKey },
-    signal: AbortSignal.timeout(20000),
-  });
-
-  const text = await response.text();
-  let data: any = null;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    // fall through to a clear error below
+  const result = await fetchJsonWithRetry(url, { headers: { 'X-Auth-Token': apiKey } });
+  if (!result.ok || result.data == null) {
+    const detail = (result.error ?? result.text) || 'unknown error';
+    throw new Error(`football-data.org request failed (${result.status ?? 'network'}): ${detail}`);
   }
 
-  if (!response.ok) {
-    const detail = (data && (data.message || data.error)) || text.slice(0, 200) || `HTTP ${response.status}`;
-    throw new Error(`football-data.org request failed (${response.status}): ${detail}`);
-  }
-
-  const fixtures = normalizeMatches(data, now);
+  const fixtures = normalizeMatches(result.data, now);
   return {
     fixtures,
     provider: 'football-data.org',

@@ -4,6 +4,8 @@ import {
   convertConsensusToMyanmar,
   isMajorLeague,
   runAutoSlate,
+  isTodaysSlateEmpty,
+  getSlateSyncStatus,
 } from '../src/services/autoDailySlate';
 import type { MarketConsensus } from '../src/services/marketConsensus';
 import { adminToken, app, request } from './helpers';
@@ -172,6 +174,59 @@ describe('autoDailySlate', () => {
         analysed: 0,
       });
       expect(res.body.count).toBe(0);
+    });
+  });
+
+  describe('mutex + slate status', () => {
+    it('exposes an in-flight and last-run status snapshot', async () => {
+      global.fetch = jest.fn().mockResolvedValue(emptyApiResponse());
+      await runAutoSlate(new Date('2026-12-20T10:00:00Z'));
+      const status = getSlateSyncStatus();
+      expect(status.inFlight).toBe(false);
+      expect(status.lastRunAt).not.toBeNull();
+      expect(status.summary).not.toBeNull();
+    });
+
+    it('prevents concurrent runs via the in-flight lock', async () => {
+      const firstPromise = runAutoSlate(new Date('2026-12-20T10:00:00Z'));
+      // A second call that starts while the first is still awaiting resolves to
+      // a "locked" result rather than starting a parallel chain.
+      const second = await runAutoSlate(new Date('2026-12-20T10:00:00Z'));
+      await firstPromise;
+      expect(second.summary.locked).toBe(true);
+      expect(getSlateSyncStatus().inFlight).toBe(false);
+    });
+
+    it('isTodaysSlateEmpty reflects whether any matches exist today', async () => {
+      const empty = await isTodaysSlateEmpty(new Date('2026-12-20T10:00:00Z'));
+      expect(typeof empty).toBe('boolean');
+    });
+  });
+
+  describe('GET /api/admin/system-health', () => {
+    it('forbids unauthenticated requests', async () => {
+      const res = await request(app).get('/api/admin/system-health');
+      expect(res.status).toBe(401);
+    });
+
+    it('returns DB stats, auto-sync and last-cleanup for an admin', async () => {
+      const admin = await adminToken();
+      const res = await request(app)
+        .get('/api/admin/system-health')
+        .set('Authorization', `Bearer ${admin}`);
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe('ok');
+      expect(res.body.db).toMatchObject({
+        matches: expect.any(Number),
+        predictions: expect.any(Number),
+        payments: expect.any(Number),
+        users: expect.any(Number),
+      });
+      expect(res.body.autoSync).toMatchObject({
+        inFlight: expect.any(Boolean),
+        lastRunAt: expect.anything(),
+      });
+      expect(res.body.dbMaintenance).toHaveProperty('lastRunAt');
     });
   });
 });

@@ -8,6 +8,7 @@ import { plansRouter } from './modules/plans/plans.routes';
 import { predictionsRouter } from './modules/predictions/predictions.routes';
 import { usersRouter } from './modules/users/users.routes';
 import { settingsRouter } from './modules/settings/settings.routes';
+import { adminRouter } from './modules/admin/admin.routes';
 
 export function createApp() {
   const app = express();
@@ -27,6 +28,7 @@ export function createApp() {
   app.use('/api/matches', matchesRouter);
   app.use('/api/payments', paymentsRouter);
   app.use('/api/settings', settingsRouter);
+  app.use('/api/admin', adminRouter);
 
   app.use(notFound);
   app.use(errorHandler);

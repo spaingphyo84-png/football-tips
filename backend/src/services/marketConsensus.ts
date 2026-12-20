@@ -1,6 +1,7 @@
 import { env } from '../config/env';
 import { getMatchFormContext, type MatchFormContext, type TeamFormSummary } from './teamForm';
 import { teamNameSimilarity } from '../utils/teamMatch';
+import { fetchJsonWithRetry } from '../utils/http';
 
 export type ConsensusSide = 'HOME' | 'AWAY' | 'DRAW' | null;
 export type LineSide = 'HOME' | 'AWAY' | null;
@@ -171,13 +172,11 @@ function espnDateRange(kickoff: string | null | undefined, now: Date): string {
 
 export async function fetchUpcomingEspnEvents(now: Date = new Date()): Promise<EspnEvent[]> {
   const url = `${env.football.espnApiBase}?dates=${espnDateRange(null, now)}&limit=1000&status=scheduled`;
-  const response = await fetch(url, {
-    headers: { Accept: 'application/json' },
-    signal: AbortSignal.timeout(20000),
-  });
-  if (!response.ok) throw new Error(`ESPN upcoming scoreboard request failed (${response.status})`);
-  const data = await response.json().catch(() => null);
-  return parseEspnScoreboard(data);
+  const result = await fetchJsonWithRetry(url, { headers: { Accept: 'application/json' } });
+  if (!result.ok || result.data == null) {
+    throw new Error(`ESPN upcoming scoreboard request failed (${result.status ?? 'network'})`);
+  }
+  return parseEspnScoreboard(result.data);
 }
 
 export function parseEspnScoreboard(data: any): EspnEvent[] {
@@ -250,13 +249,11 @@ function matchEspnEvent(
 async function fetchEspnEvents(kickoff: string | null, now: Date): Promise<EspnEvent[]> {
   const dates = espnDateRange(kickoff, now);
   const url = `${env.football.espnApiBase}?dates=${dates}&limit=1000`;
-  const response = await fetch(url, {
-    headers: { Accept: 'application/json' },
-    signal: AbortSignal.timeout(15000),
-  });
-  if (!response.ok) throw new Error(`ESPN scoreboard request failed (${response.status})`);
-  const data = await response.json().catch(() => null);
-  return parseEspnScoreboard(data);
+  const result = await fetchJsonWithRetry(url, { headers: { Accept: 'application/json' } });
+  if (!result.ok || result.data == null) {
+    throw new Error(`ESPN scoreboard request failed (${result.status ?? 'network'})`);
+  }
+  return parseEspnScoreboard(result.data);
 }
 
 function stripHtml(value: string): string {

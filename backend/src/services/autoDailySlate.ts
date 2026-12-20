@@ -87,6 +87,48 @@ export interface AutoSlateSummary {
   vip: number;
   free: number;
   notes?: string;
+  locked?: boolean;
+}
+
+// ---- In-flight mutex ----
+//
+// Prevents concurrent runs (double-clicks, overlapping scheduler + manual
+// trigger, server cold-start racing a timer) from publishing the same fixture
+// twice. A second caller while a sync is in-flight gets `locked: true` and an
+// empty item list instead of starting a parallel chain of AI calls.
+let slateSyncInFlight = false;
+let lastAutoSyncAt: Date | null = null;
+let lastAutoSyncSummary: AutoSlateSummary | null = null;
+let lastAutoSyncError: string | null = null;
+
+/** True when an auto-sync run is currently in progress. */
+export function isSlateSyncInFlight(): boolean {
+  return slateSyncInFlight;
+}
+
+/** Status snapshot for the system-health endpoint. */
+export function getSlateSyncStatus(): {
+  inFlight: boolean;
+  lastRunAt: string | null;
+  lastError: string | null;
+  summary: AutoSlateSummary | null;
+} {
+  return {
+    inFlight: slateSyncInFlight,
+    lastRunAt: lastAutoSyncAt ? lastAutoSyncAt.toISOString() : null,
+    lastError: lastAutoSyncError,
+    summary: lastAutoSyncSummary,
+  };
+}
+
+/** True when a Football Day already has NO published/pending matches (cold start). */
+export async function isTodaysSlateEmpty(now: Date = new Date()): Promise<boolean> {
+  const start = footballDayStart(now);
+  const end = footballDayEnd(now);
+  const count = await prisma.match.count({
+    where: { kickoff: { gte: start, lte: end } },
+  });
+  return count === 0;
 }
 
 /** True when a league name looks like a top-tier competition worth auto-picking. */
@@ -241,11 +283,11 @@ async function fetchSlateFixtures(now: Date): Promise<SlateFetchResult> {
   }
 
   // Merge: prefer football-data (cleaner names) but keep ESPN entries that are
-  // not already represented by name.
+  // not already represented by name + Football Day.
   const seen = new Set<string>();
   const merged: SlateFixture[] = [];
   for (const fixture of [...footballData, ...espn]) {
-    const key = `${normalizeTeamName(fixture.homeTeam)}|${normalizeTeamName(fixture.awayTeam)}`;
+    const key = compoundMatchKey(fixture.homeTeam, fixture.awayTeam, kickoffIso(fixture.kickoff));
     if (seen.has(key)) continue;
     seen.add(key);
     merged.push(fixture);
@@ -265,13 +307,18 @@ async function alreadyPublishedKeys(now: Date): Promise<Set<string>> {
   const end = footballDayEnd(now);
   const matches = await prisma.match.findMany({
     where: { kickoff: { gte: start, lte: end } },
-    select: { homeTeam: true, awayTeam: true },
+    select: { homeTeam: true, awayTeam: true, kickoff: true },
   });
   return new Set(
-    matches.map((match) =>
-      `${normalizeTeamName(match.homeTeam)}|${normalizeTeamName(match.awayTeam)}`.toLowerCase()
-    )
+    matches.map((match) => compoundMatchKey(match.homeTeam, match.awayTeam, match.kickoff))
   );
+}
+
+/** Compound dedup key: normalized home + away + Football Day start date. */
+function compoundMatchKey(homeTeam: string, awayTeam: string, kickoff: Date | string): string {
+  const date = kickoff instanceof Date ? kickoff : new Date(kickoff);
+  const dayKey = Number.isNaN(date.getTime()) ? 'unknown' : footballDayStart(date).toISOString();
+  return `${normalizeTeamName(homeTeam)}|${normalizeTeamName(awayTeam)}|${dayKey}`;
 }
 
 export interface PreparedSlateItem {
@@ -294,73 +341,110 @@ export interface AutoSlateOutput {
 
 /**
  * Run the full automated slate for today:
- *  1. fetch upcoming major-league fixtures
- *  2. dedupe against already-published matches
- *  3. derive Myanmar body/goal lines from international consensus
- *  4. generate grounded AI drafts so the caller can auto-publish (top 2-3 VIP).
+ *  1. acquire an in-flight mutex (concurrent runs return `locked: true`)
+ *  2. fetch upcoming major-league fixtures
+ *  3. dedupe against already-published matches (home + away + Football Day)
+ *  4. derive Myanmar body/goal lines from international consensus
+ *  5. prepare grounded items the caller auto-publishes (top 2-3 VIP).
  */
 export async function runAutoSlate(now: Date = new Date()): Promise<AutoSlateOutput> {
-  const fetched = await fetchSlateFixtures(now);
-  const publishedKeys = await alreadyPublishedKeys(now);
-
-  const incoming = fetched.fixtures
-    .filter((fixture) => !publishedKeys.has(fixtureKey(fixture)))
-    .slice(0, SLATE_MAX_FIXTURES);
-
-  const items: PreparedSlateItem[] = [];
-  const analysed: SlateFixture[] = [];
-
-  for (const fixture of incoming) {
-    let consensus: MarketConsensus | null = fixture.consensus ?? null;
-
-    // Build a lightweight consensus from ESPN odds if not already attached.
-    if (!consensus) {
-      consensus = await buildConsensusFromEspn(fixture).catch(() => null);
-    }
-
-    const conversion = convertConsensusToMyanmar(consensus);
-
-    // Skip fixtures with no convertible market signal.
-    if (!conversion.body && !conversion.total) continue;
-
-    const goalTotalSide: 'OVER' | 'UNDER' | undefined =
-      conversion.total?.modifierPct != null
-        ? conversion.total.modifierPct >= 0
-          ? 'OVER'
-          : 'UNDER'
-        : undefined;
-
-    items.push({
-      league: fixture.league,
-      homeTeam: fixture.homeTeam,
-      awayTeam: fixture.awayTeam,
-      kickoff: kickoffIso(fixture.kickoff),
-      favoriteSide: conversion.favoriteSide ?? '',
-      bodyOddsRaw: conversion.body?.bodyLine,
-      bodySelection: conversion.body ? conversion.favoriteSide ?? undefined : undefined,
-      goalTotalRaw: conversion.total?.totalLine,
-      goalTotalSide,
-      marketConsensus: consensus ?? null,
-    });
-    analysed.push(fixture);
+  if (slateSyncInFlight) {
+    const lockedSummary: AutoSlateSummary = {
+      fetched: 0,
+      alreadyPublished: 0,
+      analysed: 0,
+      published: 0,
+      skipped: 0,
+      vip: 0,
+      free: 0,
+      locked: true,
+      notes: 'Auto-sync already in progress; this run was skipped.',
+    };
+    return { summary: lockedSummary, items: [] };
   }
 
-  const summary: AutoSlateSummary = {
-    fetched: fetched.fixtures.length,
-    alreadyPublished: fetched.fixtures.length - incoming.length,
-    analysed: analysed.length,
-    published: 0,
-    skipped: fetched.fixtures.length - incoming.length,
-    vip: 0,
-    free: 0,
-    notes: fetched.notes,
-  };
+  slateSyncInFlight = true;
+  lastAutoSyncAt = new Date();
+  lastAutoSyncError = null;
+  try {
+    const fetched = await fetchSlateFixtures(now);
+    const publishedKeys = await alreadyPublishedKeys(now);
 
-  return { summary, items };
+    const incoming = fetched.fixtures
+      .filter((fixture) => !publishedKeys.has(fixtureKey(fixture)))
+      .slice(0, SLATE_MAX_FIXTURES);
+
+    const items: PreparedSlateItem[] = [];
+    const analysed: SlateFixture[] = [];
+
+    for (const fixture of incoming) {
+      let consensus: MarketConsensus | null = fixture.consensus ?? null;
+
+      // Build a lightweight consensus from ESPN odds if not already attached.
+      if (!consensus) {
+        consensus = await buildConsensusFromEspn(fixture).catch(() => null);
+      }
+
+      const conversion = convertConsensusToMyanmar(consensus);
+
+      // Skip fixtures with no convertible market signal.
+      if (!conversion.body && !conversion.total) continue;
+
+      const goalTotalSide: 'OVER' | 'UNDER' | undefined =
+        conversion.total?.modifierPct != null
+          ? conversion.total.modifierPct >= 0
+            ? 'OVER'
+            : 'UNDER'
+          : undefined;
+
+      items.push({
+        league: fixture.league,
+        homeTeam: fixture.homeTeam,
+        awayTeam: fixture.awayTeam,
+        kickoff: kickoffIso(fixture.kickoff),
+        favoriteSide: conversion.favoriteSide ?? '',
+        bodyOddsRaw: conversion.body?.bodyLine,
+        bodySelection: conversion.body ? conversion.favoriteSide ?? undefined : undefined,
+        goalTotalRaw: conversion.total?.totalLine,
+        goalTotalSide,
+        marketConsensus: consensus ?? null,
+      });
+      analysed.push(fixture);
+    }
+
+    const summary: AutoSlateSummary = {
+      fetched: fetched.fixtures.length,
+      alreadyPublished: fetched.fixtures.length - incoming.length,
+      analysed: analysed.length,
+      published: 0,
+      skipped: fetched.fixtures.length - incoming.length,
+      vip: 0,
+      free: 0,
+      notes: fetched.notes,
+    };
+    lastAutoSyncSummary = summary;
+
+    return { summary, items };
+  } catch (err) {
+    lastAutoSyncError = (err as Error).message;
+    lastAutoSyncSummary = {
+      fetched: 0,
+      alreadyPublished: 0,
+      analysed: 0,
+      published: 0,
+      skipped: 0,
+      vip: 0,
+      free: 0,
+      notes: (err as Error).message,
+    };
+    throw err;
+  } finally {
+    slateSyncInFlight = false;
+  }
 }
 
 function fixtureKey(fixture: SlateFixture): string {
-  return `${normalizeTeamName(fixture.homeTeam)}|${normalizeTeamName(fixture.awayTeam)}`.toLowerCase();
+  return compoundMatchKey(fixture.homeTeam, fixture.awayTeam, kickoffIso(fixture.kickoff)).toLowerCase();
 }
 
 function kickoffIso(value: string): string {

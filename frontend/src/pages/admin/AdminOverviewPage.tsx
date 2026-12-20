@@ -6,7 +6,7 @@ import type { Payment, PaymentAccounts, Plan, StatsResult, User } from '../../ap
 import { PaymentBadge } from '../../components/Badge';
 import { ErrorState, Spinner } from '../../components/Spinner';
 import { useI18n } from '../../contexts/I18nContext';
-import { formatMMK, formatPercent } from '../../utils/format';
+import { formatMMK, formatPercent, formatDateTimeLocal } from '../../utils/format';
 import { currentFootballDayWindowLabel } from '../../utils/footballDay';
 import { QuickImportUpload } from './QuickImportUpload';
 import { ResultUpload } from './ResultUpload';
@@ -35,6 +35,10 @@ interface ResultCheckResponse {
   unmatched: number;
   notes?: string;
 }
+interface ClearPendingResponse {
+  deletedMatches?: number;
+  deletedPredictions?: number;
+}
 interface SlateResponse {
   summary?: {
     fetched: number;
@@ -47,10 +51,15 @@ interface SlateResponse {
   };
   count?: number;
   skippedCount?: number;
+  locked?: boolean;
 }
-interface ClearPendingResponse {
-  deletedMatches?: number;
-  deletedPredictions?: number;
+interface SystemHealthResponse {
+  status: string;
+  db: { matches: number; predictions: number; payments: number; users: number };
+  storageBytesApprox: number;
+  autoSync: { inFlight: boolean; lastRunAt: string | null; lastError: string | null };
+  dbMaintenance: { lastRunAt: string | null };
+  checkedAt?: string;
 }
 
 interface PaymentAccountsResponse { accounts: PaymentAccounts }
@@ -262,6 +271,99 @@ function PaymentAccountsPanel() {
   );
 }
 
+function SystemHealthPanel() {
+  const { t } = useI18n();
+  const queryClient = useQueryClient();
+
+  const healthQuery = useQuery({
+    queryKey: ['systemHealth'],
+    queryFn: () => api.get<SystemHealthResponse>('/api/admin/system-health'),
+    refetchInterval: 5 * 60 * 1000,
+  });
+
+  const refresh = () => void queryClient.invalidateQueries({ queryKey: ['systemHealth'] });
+
+  const health = healthQuery.data;
+  const inFlight = health?.autoSync?.inFlight ?? false;
+  const db = health?.db;
+
+  const Stat = ({ label, value }: { label: string; value: string | number }) => (
+    <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+      <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
+        {label}
+      </p>
+      <p className="mt-1 text-lg font-extrabold tracking-tight">{value}</p>
+    </div>
+  );
+
+  return (
+    <section className="card space-y-4 p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1">
+          <h2 className="text-lg font-bold">{t('admin.health.title')}</h2>
+          <p className="text-sm text-slate-500 dark:text-slate-400">{t('admin.health.subtitle')}</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <span
+            className={`badge ${
+              inFlight
+                ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300'
+                : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
+            }`}
+          >
+            <span
+              className={`mr-1.5 inline-block h-2 w-2 rounded-full ${
+                inFlight ? 'animate-pulse bg-amber-500' : 'bg-emerald-500'
+              }`}
+            />
+            {inFlight ? t('admin.health.inFlight') : t('admin.health.live')}
+          </span>
+          <button type="button" className="btn btn-secondary !px-2 !py-1 text-xs" onClick={refresh}>
+            ↻
+          </button>
+        </div>
+      </div>
+
+      {healthQuery.isError || !db ? (
+        <p className="text-sm text-rose-600 dark:text-rose-300">
+          {(healthQuery.error as Error)?.message ?? 'Unavailable'}
+        </p>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <Stat label={t('admin.health.matches')} value={db.matches} />
+            <Stat label={t('admin.health.predictions')} value={db.predictions} />
+            <Stat label={t('admin.health.payments')} value={db.payments} />
+            <Stat label={t('admin.health.users')} value={db.users} />
+          </div>
+          <div className="grid gap-2 text-sm sm:grid-cols-2">
+            <div className="rounded-xl bg-slate-50 p-3 dark:bg-slate-900">
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                {t('admin.health.lastSync')}
+              </p>
+              <p className="mt-1 font-medium">
+                {health.autoSync?.lastRunAt
+                  ? formatDateTimeLocal(health.autoSync.lastRunAt)
+                  : t('admin.health.never')}
+              </p>
+            </div>
+            <div className="rounded-xl bg-slate-50 p-3 dark:bg-slate-900">
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                {t('admin.health.lastCleanup')}
+              </p>
+              <p className="mt-1 font-medium">
+                {health.dbMaintenance?.lastRunAt
+                  ? formatDateTimeLocal(health.dbMaintenance.lastRunAt)
+                  : t('admin.health.never')}
+              </p>
+            </div>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
 function DailyMaintenancePanel() {
   const { t } = useI18n();
   const queryClient = useQueryClient();
@@ -275,6 +377,7 @@ function DailyMaintenancePanel() {
     void queryClient.invalidateQueries({ queryKey: ['adminMatches'] });
     void queryClient.invalidateQueries({ queryKey: ['stats'] });
     void queryClient.invalidateQueries({ queryKey: ['history'] });
+    void queryClient.invalidateQueries({ queryKey: ['systemHealth'] });
   };
 
   const archiveMutation = useMutation({
@@ -310,6 +413,10 @@ function DailyMaintenancePanel() {
     mutationFn: () => api.post<SlateResponse>('/api/predictions/auto-sync'),
     onSuccess: (data) => {
       setError(null);
+      if (data.locked) {
+        setMessage(t('admin.maintenance.slateLocked'));
+        return;
+      }
       const sum = data.summary;
       if (sum && (sum.published > 0 || sum.analysed > 0)) {
         setMessage(
@@ -512,6 +619,8 @@ export function AdminOverviewPage() {
       <QuickImportUpload />
 
       <ResultUpload />
+
+      <SystemHealthPanel />
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         {cards.map((card) => (

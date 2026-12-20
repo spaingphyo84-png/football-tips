@@ -349,108 +349,149 @@ function preparePublishItem(raw: any, index: number): PreparedImportItem {
 
 const AUTO_SKIP_CONFIDENCE = 72;
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Random 1.5-2s stagger between sequential AI calls to respect rate limits. */
+function staggerDelay(): number {
+  // Keep unit/integration tests fast and deterministic.
+  if (env.nodeEnv === 'test') return 0;
+  return 1500 + Math.floor(Math.random() * 500);
+}
+
+/**
+ * Call generatePredictionDraft with exponential backoff retry on rate limits /
+ * transient failures so a Groq 429 never breaks the whole batch. Returns null
+ * (graceful fallback) after retries so the caller can skip the fixture.
+ */
+async function generateDraftWithBackoff(input: Parameters<typeof generatePredictionDraft>[0]): Promise<Awaited<ReturnType<typeof generatePredictionDraft>> | null> {
+  const MAX_ATTEMPTS = 3;
+  const BASE = 2000;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    try {
+      return await generatePredictionDraft(input);
+    } catch (err) {
+      const message = (err as Error).message ?? '';
+      const isRetryable =
+        /429|rate.?limit|timeout|abort|ECONN|could not fetch|network/i.test(message) ||
+        attempt < MAX_ATTEMPTS;
+      if (!isRetryable) return null;
+      if (attempt === MAX_ATTEMPTS) return null;
+      await sleep(BASE * 2 ** (attempt - 1));
+    }
+  }
+  return null;
+}
+
+interface SkippedDetail {
+  raw: any;
+  index: number;
+}
+
 async function prepareAutoPublishItems(
   rawItems: any[],
   allowMissingOdds: boolean
 ): Promise<PreparedImportItem[]> {
   const prepared: PreparedImportItem[] = [];
-  const ANALYSIS_CHUNK_SIZE = 5;
-  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-  for (let start = 0; start < rawItems.length; start += ANALYSIS_CHUNK_SIZE) {
-    const chunk = rawItems.slice(start, start + ANALYSIS_CHUNK_SIZE);
-    const chunkPrepared = await Promise.all(
-      chunk.map(async (raw: any, offset: number) => {
-        const index = start + offset;
-        const label = `Match ${index + 1}`;
-        const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
 
-        const league = text(raw?.league);
-        const homeTeam = text(raw?.homeTeam);
-        const awayTeam = text(raw?.awayTeam);
-        if (!league || !homeTeam || !awayTeam) {
-          throw importError(`${label}: league, homeTeam and awayTeam are required`);
-        }
+  // Process strictly sequentially (one AI call at a time) with a 1.5-2s
+  // stagger and per-call exponential backoff, so rate limits never break a
+  // large batch and no duplicate fixture is generated concurrently.
+  for (let index = 0; index < rawItems.length; index += 1) {
+    const raw = rawItems[index];
+    const label = `Match ${index + 1}`;
+    const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
 
-        const kickoff = new Date(String(raw?.kickoff ?? ''));
-        if (Number.isNaN(kickoff.getTime())) throw importError(`${label}: invalid kickoff`);
+    const league = text(raw?.league);
+    const homeTeam = text(raw?.homeTeam);
+    const awayTeam = text(raw?.awayTeam);
+    if (!league || !homeTeam || !awayTeam) {
+      throw importError(`${label}: league, homeTeam and awayTeam are required`);
+    }
 
-        const bodyOddsRaw = cleanMyanmarOddsRaw(raw?.bodyOddsRaw) || null;
-        const goalTotalRaw = cleanMyanmarOddsRaw(raw?.goalTotalRaw) || null;
-        if (!allowMissingOdds && !bodyOddsRaw && !goalTotalRaw) {
-          throw importError(`${label}: enter Myanmar body odds or goal total odds`);
-        }
-        if (bodyOddsRaw && !parseMyanmarOdds(bodyOddsRaw)) {
-          throw importError(`${label}: invalid Myanmar body odds`);
-        }
-        if (goalTotalRaw && !parseMyanmarOdds(goalTotalRaw)) {
-          throw importError(`${label}: invalid Myanmar goal total odds`);
-        }
+    const kickoff = new Date(String(raw?.kickoff ?? ''));
+    if (Number.isNaN(kickoff.getTime())) throw importError(`${label}: invalid kickoff`);
 
-        const favoriteSide =
-          raw?.favoriteSide === 'AWAY' ? 'AWAY' : raw?.favoriteSide === 'HOME' ? 'HOME' : undefined;
-        const bodySelection =
-          raw?.bodySelection === 'AWAY'
-            ? 'AWAY'
-            : raw?.bodySelection === 'HOME'
-              ? 'HOME'
-              : favoriteSide ?? 'HOME';
-        const goalTotalSide = raw?.goalTotalSide === 'UNDER' ? 'UNDER' : 'OVER';
+    const bodyOddsRaw = cleanMyanmarOddsRaw(raw?.bodyOddsRaw) || null;
+    const goalTotalRaw = cleanMyanmarOddsRaw(raw?.goalTotalRaw) || null;
+    if (!allowMissingOdds && !bodyOddsRaw && !goalTotalRaw) {
+      throw importError(`${label}: enter Myanmar body odds or goal total odds`);
+    }
+    if (bodyOddsRaw && !parseMyanmarOdds(bodyOddsRaw)) {
+      throw importError(`${label}: invalid Myanmar body odds`);
+    }
+    if (goalTotalRaw && !parseMyanmarOdds(goalTotalRaw)) {
+      throw importError(`${label}: invalid Myanmar goal total odds`);
+    }
 
-        const draft = await generatePredictionDraft({
+    const favoriteSide =
+      raw?.favoriteSide === 'AWAY' ? 'AWAY' : raw?.favoriteSide === 'HOME' ? 'HOME' : undefined;
+    const bodySelection =
+      raw?.bodySelection === 'AWAY'
+        ? 'AWAY'
+        : raw?.bodySelection === 'HOME'
+          ? 'HOME'
+          : favoriteSide ?? 'HOME';
+    const goalTotalSide = raw?.goalTotalSide === 'UNDER' ? 'UNDER' : 'OVER';
+
+    const draft = await generateDraftWithBackoff({
+      league,
+      homeTeam,
+      awayTeam,
+      kickoff: kickoff.toISOString(),
+      bodyOddsRaw: bodyOddsRaw ?? undefined,
+      favoriteSide,
+      bodySelection: bodyOddsRaw ? bodySelection : undefined,
+      goalTotalRaw: goalTotalRaw ?? undefined,
+      goalTotalSide: goalTotalRaw ? goalTotalSide : undefined,
+      marketConsensus: consensusOverride(raw?.marketConsensus),
+    });
+
+    if (!draft) continue; // graceully skip a fixture the AI could not draft.
+
+    // No body line available: never publish a handicap pick without one.
+    const tipType =
+      draft.tipType === 'ASIAN_HANDICAP' && !bodyOddsRaw ? 'HOME_WIN' : draft.tipType;
+    const alignedSelection =
+      draft.bodySelection === 'HOME' || draft.bodySelection === 'AWAY'
+        ? draft.bodySelection
+        : draft.selectedSide === 'HOME' || draft.selectedSide === 'AWAY'
+          ? draft.selectedSide
+          : bodySelection;
+    const alignedGoalSide =
+      draft.goalTotalSide === 'OVER' || draft.goalTotalSide === 'UNDER'
+        ? draft.goalTotalSide
+        : draft.selectedSide === 'OVER' || draft.selectedSide === 'UNDER'
+          ? draft.selectedSide
+          : goalTotalSide;
+
+    prepared.push(
+      preparePublishItem(
+        {
           league,
           homeTeam,
           awayTeam,
           kickoff: kickoff.toISOString(),
+          tipType,
+          tip: draft.tip,
+          confidence: draft.confidence,
+          analysis: draft.analysis,
+          predictedScore: draft.predictedScore,
+          recommendedPick: draft.recommendedPick,
+          isFree: false,
+          vipEligible: draft.vipEligible,
           bodyOddsRaw: bodyOddsRaw ?? undefined,
-          favoriteSide,
-          bodySelection: bodyOddsRaw ? bodySelection : undefined,
+          bodySelection: bodyOddsRaw ? alignedSelection : undefined,
           goalTotalRaw: goalTotalRaw ?? undefined,
-          goalTotalSide: goalTotalRaw ? goalTotalSide : undefined,
-          marketConsensus: consensusOverride(raw?.marketConsensus),
-        });
-
-        // No body line available: never publish a handicap pick without one.
-        const tipType =
-          draft.tipType === 'ASIAN_HANDICAP' && !bodyOddsRaw ? 'HOME_WIN' : draft.tipType;
-        const alignedSelection =
-          draft.bodySelection === 'HOME' || draft.bodySelection === 'AWAY'
-            ? draft.bodySelection
-            : draft.selectedSide === 'HOME' || draft.selectedSide === 'AWAY'
-              ? draft.selectedSide
-              : bodySelection;
-        const alignedGoalSide =
-          draft.goalTotalSide === 'OVER' || draft.goalTotalSide === 'UNDER'
-            ? draft.goalTotalSide
-            : draft.selectedSide === 'OVER' || draft.selectedSide === 'UNDER'
-              ? draft.selectedSide
-              : goalTotalSide;
-
-        return preparePublishItem(
-          {
-            league,
-            homeTeam,
-            awayTeam,
-            kickoff: kickoff.toISOString(),
-            tipType,
-            tip: draft.tip,
-            confidence: draft.confidence,
-            analysis: draft.analysis,
-            predictedScore: draft.predictedScore,
-            recommendedPick: draft.recommendedPick,
-            isFree: false,
-            vipEligible: draft.vipEligible,
-            bodyOddsRaw: bodyOddsRaw ?? undefined,
-            bodySelection: bodyOddsRaw ? alignedSelection : undefined,
-            goalTotalRaw: goalTotalRaw ?? undefined,
-            goalTotalSide: goalTotalRaw ? alignedGoalSide : undefined,
-          },
-          index
-        );
-      })
+          goalTotalSide: goalTotalRaw ? alignedGoalSide : undefined,
+        },
+        index
+      )
     );
-    prepared.push(...chunkPrepared);
 
-    if (start + ANALYSIS_CHUNK_SIZE < rawItems.length) await sleep(1500);
+    // Stagger between AI calls: 1.5-2s, inferred wildcard https://
+    if (index < rawItems.length - 1) await sleep(staggerDelay());
   }
   return prepared;
 }
@@ -1084,6 +1125,13 @@ predictionsRouter.post(
     try {
       const output = await runAutoSlate();
       const summary: AutoSlateSummary = { ...output.summary };
+
+      // If another run is in-flight (double-click / overlapping scheduler),
+      // return the lock state so the admin console can reflect it.
+      if (summary.locked) {
+        res.json({ summary, predictions: [], count: 0, locked: true });
+        return;
+      }
 
       // Auto-publish immediately: top 2-3 highest-conviction picks become VIP,
       // the rest FREE, exactly like the screenshot auto-publish path.
