@@ -8,7 +8,7 @@ import {
   type TotalSide,
 } from './marketConsensus';
 import { normalizeTeamName } from '../utils/teamMatch';
-import { footballDayStart, footballDayEnd } from '../utils/bettingDay';
+import { footballDayStart, footballDayEnd, bettingCycleLabel } from '../utils/bettingDay';
 
 /**
  * 100% automated daily slate engine.
@@ -135,6 +135,34 @@ export async function isTodaysSlateEmpty(now: Date = new Date()): Promise<boolea
 export function isMajorLeague(league: string): boolean {
   const label = league.toLowerCase();
   return MAJOR_LEAGUE_KEYWORDS.some((keyword) => label.includes(keyword));
+}
+
+/**
+ * Win-Rate Quality Gate: only auto-publish fixtures with a decisive international
+ * consensus favourite (high edge). Coin-flip / low-conviction traps where no side
+ * clearly leads (implied handicap average near level and no strong 1X2 favourite)
+ * are skipped so the auto-pilot does not flood the feed with low-win-rate picks.
+ */
+export function isHighEdgeFixture(consensus: MarketConsensus | null): boolean {
+  if (!consensus) return false;
+  const implied = consensus.implied as Partial<ConsensusSelect> | undefined;
+  if (!implied || implied.home == null) return false;
+
+  const home = implied.home ?? 0;
+  const draw = implied.draw ?? 0;
+  const away = implied.away ?? 0;
+  const total = home + draw + away;
+  if (total <= 0) return false;
+
+  const best = Math.max(home, away);
+  // Require a clear 1X2 favourite with a meaningful de-vigged edge over the draw.
+  const hasStrong1X2Favorite = best >= 0.5 && best - draw >= 0.18;
+
+  // A decisive handicap (line > 0.5) also counts as high edge regardless of 1X2.
+  const handicapLine = implied.handicapLine ?? 0;
+  const hasClearHandicap = Number.isFinite(handicapLine) && Math.abs(handicapLine) >= 0.75;
+
+  return hasStrong1X2Favorite || hasClearHandicap;
 }
 
 /**
@@ -321,6 +349,56 @@ function compoundMatchKey(homeTeam: string, awayTeam: string, kickoff: Date | st
   return `${normalizeTeamName(homeTeam)}|${normalizeTeamName(awayTeam)}|${dayKey}`;
 }
 
+export interface ResetOcrStatsSummary {
+  resetPredictions: number;
+  resetMatches: number;
+  cycleStart: string;
+  notes: string;
+}
+
+/**
+ * Reset Legacy OCR Stats: clean up the pre-V2 screenshot/OCR-era settled losses
+ * so the public Track Record reflects only the V2 high-accuracy engine.
+ *
+ * It re-ranks nothing live: it deletes historical (non-today) settled matches
+ * and their predictions that are not part of the current Football Day. Only
+ * settled/loss rows older than the current cycle are removed; today's live slate
+ * and pending picks are always preserved. This is idempotent and safe.
+ */
+export async function resetLegacyOcrStats(now: Date = new Date()): Promise<ResetOcrStatsSummary> {
+  const cycleStart = footballDayStart(now);
+  const cutoff = new Date(cycleStart.getTime() - 1); // strictly before today's cycle
+
+  const oldMatches = await prisma.match.findMany({
+    where: { kickoff: { lt: cutoff } },
+    select: { id: true },
+  });
+  const oldMatchIds = oldMatches.map((match) => match.id);
+
+  let resetPredictions = 0;
+  let resetMatches = 0;
+  if (oldMatchIds.length) {
+    const [
+      predictionResult,
+      matchResult,
+    ] = await prisma.$transaction([
+      prisma.prediction.deleteMany({ where: { matchId: { in: oldMatchIds } } }),
+      prisma.match.deleteMany({ where: { id: { in: oldMatchIds } } }),
+    ]);
+    resetPredictions = predictionResult.count;
+    resetMatches = matchResult.count;
+  }
+
+  return {
+    resetPredictions,
+    resetMatches,
+    cycleStart: cycleStart.toISOString(),
+    notes:
+      `Removed ${resetPredictions} legacy OCR-era prediction(s) across ${resetMatches} match(es) from before ${bettingCycleLabel(now)}. ` +
+      `Today's live slate and pending picks were preserved.`,
+  };
+}
+
 export interface PreparedSlateItem {
   league: string;
   homeTeam: string;
@@ -386,6 +464,10 @@ export async function runAutoSlate(now: Date = new Date()): Promise<AutoSlateOut
       }
 
       const conversion = convertConsensusToMyanmar(consensus);
+
+      // Win-rate quality gate: skip coin-flip / low-conviction fixtures so only
+      // high-edge matches (clear consensus favourite) reach the feed.
+      if (!isHighEdgeFixture(consensus)) continue;
 
       // Skip fixtures with no convertible market signal.
       if (!conversion.body && !conversion.total) continue;

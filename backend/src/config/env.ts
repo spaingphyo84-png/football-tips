@@ -32,6 +32,9 @@ export const env = {
   adminEmail: process.env.ADMIN_EMAIL ?? 'admin@footballtips.local',
   adminPassword: process.env.ADMIN_PASSWORD ?? 'Admin@12345',
   uploadDir: process.env.UPLOAD_DIR ?? 'uploads/receipts',
+  // Shared secret that lets GitHub Actions / external cron wake up the
+  // auto-pilot without a human admin login token.
+  systemSyncToken: process.env.SYSTEM_SYNC_TOKEN ?? '',
   ai: {
     provider: (process.env.AI_PROVIDER ?? 'groq') as AiProvider,
     groqApiKey: process.env.GROQ_API_KEY ?? '',

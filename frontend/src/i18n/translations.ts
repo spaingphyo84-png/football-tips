@@ -264,6 +264,12 @@ const en: Record<string, string> = {
   'admin.maintenance.clearPendingDone': 'Removed {matches} pending match(es) and {predictions} prediction(s).',
   'admin.maintenance.clearPendingNone': 'No pending (unstarted) matches in this football day to clear.',
   'admin.maintenance.slateLocked': 'Auto-sync already in progress — this trigger was skipped.',
+  'admin.maintenance.resetOcr': '🔄 Reset Legacy OCR Stats',
+  'admin.maintenance.resettingOcr': 'Resetting legacy OCR stats…',
+  'admin.maintenance.resetOcrConfirm':
+    'This deletes all pre-V2 screenshot/OCR-era settled data before today (today\'s live slate is preserved). Continue?',
+  'admin.maintenance.resetOcrDone':
+    'Removed {predictions} legacy OCR-era prediction(s) across {matches} match(es). Track Record now reflects the V2 engine.',
   'admin.health.title': 'System & DB Health',
   'admin.health.subtitle': 'Row counts, last auto-sync, and last DB cleanup.',
   'admin.health.matches': 'Matches',
@@ -726,6 +732,12 @@ const my: Record<string, string> = {
   'admin.maintenance.clearPendingDone': 'ဆိုင်းငံ့ပွဲ {matches} ပွဲနှင့် အကြံပြုချက် {predictions} ခုကို ဖယ်ရှားပြီးပါပြီ။',
   'admin.maintenance.clearPendingNone': 'ယနေ့ဘောလုံးနေ့တွင် ရှင်းလင်းရန် စတင်မည့် (ဆိုင်းငံ့) ပွဲ မရှိပါ။',
   'admin.maintenance.slateLocked': 'Auto-Sync လုပ်နေစဉ်ဖြစ်ပါသည် — ဤလုပ်ဆောင်ချက်ကို ကျော်လိုက်ပါသည်။',
+  'admin.maintenance.resetOcr': '🔄 Legacy OCR စာရင်းဇယားများကို ပြန်လည်သတ်မှတ်ရန်',
+  'admin.maintenance.resettingOcr': 'Legacy OCR စာရင်းများ ပြန်လည်သတ်မှတ်နေသည်…',
+  'admin.maintenance.resetOcrConfirm':
+    'ဤအချက်သည် ယနေ့မတိုင်မီ ယခင် V2 မတိုင်မီ screenshot/OCR အဆင့် အချက်အလက်များအားလုံးကို ဖျက်ပစ်မည် (ယနေ့ ပွဲအသက်ဝင်များကို သိမ်းထားမည်)။ ဆက်လုပ်မည်လား?',
+  'admin.maintenance.resetOcrDone':
+    '{matches} ပွဲမှ Legacy OCR အကြံပြုချက် {predictions} ခုကို ဖယ်ရှားပြီးပါပြီ။ မှတ်တမ်းသည် V2 အင်ဂျင်ကို ရောင်ပြန်ဟပ်နေပါပြီ။',
   'admin.health.title': 'စနစ်နှင့် ဒေတာဘေ့စ် ကျန်းမာရေး',
   'admin.health.subtitle': 'အတန်းအရေအတွက်၊ နောက်ဆုံး Auto-Sync နှင့် နောက်ဆုံး ဒေတာဘေ့စ် ရှင်းလင်းချိန်။',
   'admin.health.matches': 'ပွဲများ',

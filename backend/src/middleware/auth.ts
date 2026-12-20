@@ -1,6 +1,7 @@
 import { NextFunction, Request, Response } from 'express';
 import { verifyToken } from '../lib/jwt';
 import { prisma } from '../lib/prisma';
+import { env } from '../config/env';
 
 export interface AuthUser {
   id: string;
@@ -115,5 +116,48 @@ export function requireVip(req: Request, res: Response, next: NextFunction): voi
     res.status(403).json({ error: 'Active VIP subscription required' });
     return;
   }
+  next();
+}
+
+/**
+ * Allow an admin JWT OR a shared SYSTEM_SYNC_TOKEN (used by GitHub Actions /
+ * external cron). When the system token matches, it is treated as full admin
+ * for automation endpoints. Configure SYSTEM_SYNC_TOKEN in production.
+ */
+export async function requireSystemOrAdmin(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const token = extractToken(req);
+  if (token && env.systemSyncToken && token === env.systemSyncToken) {
+    // Grant a synthetic admin principal for automation without a DB user row.
+    req.user = {
+      id: 'system-sync',
+      email: 'system@automation.local',
+      role: 'ADMIN',
+      vipExpiresAt: null,
+    };
+    next();
+    return;
+  }
+
+  if (!token) {
+    res.status(401).json({ error: 'Authentication required' });
+    return;
+  }
+
+  const user = await loadUserFromToken(token);
+  if (!user) {
+    res.status(401).json({ error: 'Invalid or expired token' });
+    return;
+  }
+
+  if (user.role !== 'ADMIN') {
+    res.status(403).json({ error: 'Insufficient permissions' });
+    return;
+  }
+
+  req.user = user;
   next();
 }

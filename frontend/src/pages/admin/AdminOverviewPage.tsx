@@ -39,6 +39,9 @@ interface ClearPendingResponse {
   deletedMatches?: number;
   deletedPredictions?: number;
 }
+interface ResetOcrResponse {
+  summary?: { resetPredictions: number; resetMatches: number; cycleStart: string; notes?: string };
+}
 interface SlateResponse {
   summary?: {
     fetched: number;
@@ -454,11 +457,33 @@ function DailyMaintenancePanel() {
     onError: (err) => setError((err as Error).message),
   });
 
+  const resetOcrMutation = useMutation({
+    mutationFn: () => api.post<ResetOcrResponse>('/api/predictions/reset-legacy-ocr'),
+    onSuccess: (data) => {
+      setError(null);
+      const s = data.summary;
+      setMessage(
+        t('admin.maintenance.resetOcrDone', {
+          predictions: s?.resetPredictions ?? 0,
+          matches: s?.resetMatches ?? 0,
+        })
+      );
+      invalidateAll();
+    },
+    onError: (err) => setError((err as Error).message),
+  });
+
+  const handleResetOcr = () => {
+    const ok = window.confirm(t('admin.maintenance.resetOcrConfirm'));
+    if (ok) resetOcrMutation.mutate();
+  };
+
   const pending =
     archiveMutation.isPending ||
     checkMutation.isPending ||
     slateMutation.isPending ||
-    clearPendingMutation.isPending;
+    clearPendingMutation.isPending ||
+    resetOcrMutation.isPending;
 
   return (
     <section className="card space-y-4 p-5">
@@ -515,6 +540,16 @@ function DailyMaintenancePanel() {
           {clearPendingMutation.isPending
             ? t('admin.maintenance.clearingPending')
             : t('admin.maintenance.clearPending')}
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost border border-amber-200 text-amber-700 dark:border-amber-800/60 dark:text-amber-300"
+          onClick={handleResetOcr}
+          disabled={pending}
+        >
+          {resetOcrMutation.isPending
+            ? t('admin.maintenance.resettingOcr')
+            : t('admin.maintenance.resetOcr')}
         </button>
       </div>
 

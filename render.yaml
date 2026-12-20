@@ -34,3 +34,6 @@ services:
         value: llama-3.3-70b-versatile
       - key: FOOTBALL_DATA_API_KEY
         sync: false
+      # Shared token that lets the GitHub Actions cron wake up the auto-pilot.
+      - key: SYSTEM_SYNC_TOKEN
+        sync: false

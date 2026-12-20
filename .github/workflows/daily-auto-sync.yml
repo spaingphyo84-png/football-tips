@@ -1,0 +1,48 @@
+name: Daily Auto-Sync (Football Tips)
+
+# Triple-trigger #2: free scheduled cron that wakes Render and publishes
+# today's slate every single day even if nobody visits the Home page first.
+# Runs at 07:00 UTC (13:30 MMT) and 11:00 UTC (17:30 MMT) — aligned with the
+# 555Mix Myanmar odds release windows served by the in-process scheduler.
+on:
+  schedule:
+    - cron: "0 7 * * *"   # 07:00 UTC = 13:30 MMT
+    - cron: "0 11 * * *"  # 11:00 UTC = 17:30 MMT
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  auto-sync:
+    name: Trigger Auto-Sync
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Wake up backend auto-pilot
+        env:
+          API_URL: ${{ vars.RENDER_API_URL }}
+          SYNC_TOKEN: ${{ secrets.SYSTEM_SYNC_TOKEN }}
+        run: |
+          if [ -z "${API_URL}" ]; then
+            echo "::warning::RENDER_API_URL repository variable not set; skipping."
+            exit 0
+          fi
+          if [ -z "${SYNC_TOKEN}" ]; then
+            echo "::warning::SYSTEM_SYNC_TOKEN repository secret not set; skipping."
+            exit 0
+          fi
+          URL="${API_URL%/}/api/predictions/auto-sync"
+          echo "Calling ${URL}"
+          STATUS=$(curl -sS -o /tmp/autosync.json -w "%{http_code}" \
+            -X POST "${URL}" \
+            -H "Authorization: Bearer ${SYNC_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --max-time 120)
+          echo "HTTP ${STATUS}"
+          cat /tmp/autosync.json
+          echo ""
+          if [ "${STATUS}" != "200" ]; then
+            echo "::error::Auto-sync returned HTTP ${STATUS}"
+            exit 1
+          fi

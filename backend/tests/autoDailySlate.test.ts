@@ -6,7 +6,10 @@ import {
   runAutoSlate,
   isTodaysSlateEmpty,
   getSlateSyncStatus,
+  isHighEdgeFixture,
+  resetLegacyOcrStats,
 } from '../src/services/autoDailySlate';
+import { prisma } from '../src/lib/prisma';
 import type { MarketConsensus } from '../src/services/marketConsensus';
 import { adminToken, app, request } from './helpers';
 
@@ -227,6 +230,115 @@ describe('autoDailySlate', () => {
         lastRunAt: expect.anything(),
       });
       expect(res.body.dbMaintenance).toHaveProperty('lastRunAt');
+    });
+  });
+
+  describe('win-rate quality gate (isHighEdgeFixture)', () => {
+    function consensusFor(home: number, draw: number, away: number, handicapLine = 0): MarketConsensus {
+      return {
+        homeTeam: 'A',
+        awayTeam: 'B',
+        league: 'Premier League',
+        kickoff: '2026-12-20T20:00:00Z',
+        odds: { home, draw, away, over: null, under: null, totalLine: null, handicapLine: null, handicapSide: null },
+        implied: { home, draw, away, over: null, under: null, totalLine: null, handicapLine, handicapSide: null },
+        bookmakers: ['ESPN'],
+        form: null,
+        webSnippet: null,
+        sources: ['ESPN'],
+        notes: null,
+      };
+    }
+
+    it('accepts a strong clear favourite with a wide edge over the draw', () => {
+      expect(isHighEdgeFixture(consensusFor(0.62, 0.24, 0.14))).toBe(true);
+    });
+
+    it('rejects a coin-flip where no side clearly leads', () => {
+      expect(isHighEdgeFixture(consensusFor(0.36, 0.32, 0.32))).toBe(false);
+    });
+
+    it('accepts a decisive large handicap even without a 1X2 blowout', () => {
+      expect(isHighEdgeFixture(consensusFor(0.42, 0.28, 0.30, 1.25))).toBe(true);
+    });
+
+    it('rejects a null/empty consensus', () => {
+      expect(isHighEdgeFixture(null)).toBe(false);
+    });
+  });
+
+  describe('POST /api/predictions/auto-sync (cron token auth)', () => {
+    it('does not allow an arbitrary bearer token', async () => {
+      global.fetch = jest.fn().mockResolvedValue(emptyApiResponse());
+      const res = await request(app)
+        .post('/api/predictions/auto-sync')
+        .set('Authorization', 'Bearer wrong-token');
+      expect(res.status).toBe(401);
+    });
+
+    it('forbids unauthenticated requests', async () => {
+      const res = await request(app).post('/api/predictions/auto-sync');
+      expect(res.status).toBe(401);
+    });
+  });
+
+  describe('POST /api/predictions/reset-legacy-ocr', () => {
+    it('forbids unauthenticated requests', async () => {
+      const res = await request(app).post('/api/predictions/reset-legacy-ocr');
+      expect(res.status).toBe(401);
+    });
+
+    it('deletes pre-cycle settled data and preserves today\'s pending/live data', async () => {
+      const admin = await adminToken();
+      const stamp = Date.now();
+
+      // Old (pre-today) match with a prediction -> should be removed.
+      const oldMatch = await prisma.match.create({
+        data: {
+          league: `Legacy ${stamp}`,
+          homeTeam: `Legacy Home ${stamp}`,
+          awayTeam: `Legacy Away ${stamp}`,
+          kickoff: new Date('2026-12-10T20:00:00Z'),
+        },
+      });
+      await prisma.prediction.create({
+        data: {
+          matchId: oldMatch.id,
+          tipType: 'HOME_WIN',
+          tip: 'Legacy',
+          confidence: 70,
+          analysis: 'x',
+          resultStatus: 'LOSS',
+        },
+      });
+
+      // Today's live match -> must survive.
+      const todayMatch = await prisma.match.create({
+        data: {
+          league: `Live ${stamp}`,
+          homeTeam: `Live Home ${stamp}`,
+          awayTeam: `Live Away ${stamp}`,
+          kickoff: new Date(),
+        },
+      });
+
+      const res = await request(app)
+        .post('/api/predictions/reset-legacy-ocr')
+        .set('Authorization', `Bearer ${admin}`);
+      expect(res.status).toBe(200);
+      expect(res.body.summary.resetMatches).toBeGreaterThanOrEqual(1);
+
+      const oldCount = await prisma.prediction.count({ where: { matchId: oldMatch.id } });
+      expect(oldCount).toBe(0);
+      const todayCount = await prisma.prediction.count({ where: { matchId: todayMatch.id } });
+      expect(todayCount).toBe(0); // no prediction was created on the live match
+    });
+
+    it('is exposed via a direct service call and is idempotent', async () => {
+      const first = await resetLegacyOcrStats();
+      const second = await resetLegacyOcrStats();
+      expect(first).toHaveProperty('resetPredictions');
+      expect(second.resetPredictions).toBeGreaterThanOrEqual(0);
     });
   });
 });

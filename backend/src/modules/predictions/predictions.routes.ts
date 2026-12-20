@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { body, param } from 'express-validator';
 import { prisma } from '../../lib/prisma';
-import { isVipActive, optionalAuth, requireRole, authenticate } from '../../middleware/auth';
+import { isVipActive, optionalAuth, requireRole, authenticate, requireSystemOrAdmin } from '../../middleware/auth';
 import { handleValidation } from '../../middleware/validate';
 import { computeStats } from '../../utils/stats';
 import { cleanMyanmarOddsRaw, parseMyanmarOdds } from '../../utils/myanmarOdds';
@@ -26,7 +26,7 @@ import { broadcastFreePicks } from '../../services/telegram';
 import { resolveMarketConsensus, type MarketConsensus } from '../../services/marketConsensus';
 import { applyMarketAlignment } from '../../utils/marketAlignment';
 import { env } from '../../config/env';
-import { runAutoSlate, type AutoSlateSummary } from '../../services/autoDailySlate';
+import { runAutoSlate, type AutoSlateSummary, isSlateSyncInFlight, resetLegacyOcrStats } from '../../services/autoDailySlate';
 
 export const predictionsRouter = Router();
 
@@ -760,6 +760,20 @@ predictionsRouter.get('/', optionalAuth, async (req, res) => {
   const maxVipConfidence = serialized
     .filter((p) => !p.isFree && typeof p.confidence === 'number')
     .reduce((m, p) => Math.max(m, Number(p.confidence)), 0);
+
+  // Triple-trigger #1 (public home load): if today's slate is empty, kick off a
+  // background auto-sync so matches appear within seconds — no admin login.
+  if (
+    env.nodeEnv !== 'test' &&
+    predictions.length === 0 &&
+    !isSlateSyncInFlight() &&
+    !req.user // only for guest visitors to avoid recursive triggers on admin screens
+  ) {
+    void runAutoSlateAndPublish().catch(() => {
+      /* background auto-pilot is best-effort */
+    });
+  }
+
   res.json({
     canViewFull,
     bettingDay: bettingCycleLabel(now),
@@ -1117,53 +1131,73 @@ predictionsRouter.post(
 // Manual trigger for the Auto-Sync engine. The Admin Dashboard calls this to
 // ingest today's slate on demand; an in-process scheduler also fires it twice
 // daily (14:00 & 18:00 MMT). Runs free-tier friendly (no external queue).
+
+/**
+ * Run the auto-slate and auto-publish its prepared items. Returns the publish
+ * summary. Zero-throw: failures are caught and returned as an error summary so
+ * a background trigger can never crash the request.
+ */
+async function runAutoSlateAndPublish(): Promise<{
+  summary: AutoSlateSummary;
+  count: number;
+  skippedCount: number;
+}> {
+  const output = await runAutoSlate();
+  const summary: AutoSlateSummary = { ...output.summary };
+
+  if (summary.locked) return { summary, count: 0, skippedCount: 0 };
+
+  if (output.items.length) {
+    const prepared = await prepareAutoPublishItems(output.items, true);
+    const created = await createPreparedBatch(prepared, {
+      skipBelowConfidence: AUTO_SKIP_CONFIDENCE,
+    });
+    const published = created.filter((prediction) => !prediction.isSkipped);
+    const skipped = created.filter((prediction) => prediction.isSkipped);
+
+    summary.published = published.length;
+    summary.skipped = skipped.length;
+    summary.vip = published.filter((prediction) => !prediction.isFree).length;
+    summary.free = published.filter((prediction) => prediction.isFree).length;
+
+    void broadcastFreePicks(published);
+    return { summary, count: published.length, skippedCount: skipped.length };
+  }
+
+  return { summary, count: 0, skippedCount: 0 };
+}
+
 predictionsRouter.post(
   '/auto-sync',
-  authenticate,
-  requireRole('ADMIN'),
+  requireSystemOrAdmin,
   async (req, res) => {
     try {
-      const output = await runAutoSlate();
-      const summary: AutoSlateSummary = { ...output.summary };
-
-      // If another run is in-flight (double-click / overlapping scheduler),
-      // return the lock state so the admin console can reflect it.
-      if (summary.locked) {
-        res.json({ summary, predictions: [], count: 0, locked: true });
-        return;
-      }
-
-      // Auto-publish immediately: top 2-3 highest-conviction picks become VIP,
-      // the rest FREE, exactly like the screenshot auto-publish path.
-      if (output.items.length) {
-        const prepared = await prepareAutoPublishItems(output.items, true);
-        const created = await createPreparedBatch(prepared, {
-          skipBelowConfidence: AUTO_SKIP_CONFIDENCE,
-        });
-        const published = created.filter((prediction) => !prediction.isSkipped);
-        const skipped = created.filter((prediction) => prediction.isSkipped);
-
-        summary.published = published.length;
-        summary.skipped = skipped.length;
-        summary.vip = published.filter((prediction) => !prediction.isFree).length;
-        summary.free = published.filter((prediction) => prediction.isFree).length;
-
-        void broadcastFreePicks(published);
-        res.json({
-          summary,
-          predictions: published.map((prediction) => serializePrediction(prediction, true)),
-          count: published.length,
-          skippedCount: skipped.length,
-        });
-        return;
-      }
-
-      res.json({ summary, predictions: [], count: 0 });
+      const { summary, count } = await runAutoSlateAndPublish();
+      res.json({
+        summary,
+        predictions: [],
+        count,
+        skippedCount: summary.skipped ?? 0,
+        locked: summary.locked ?? false,
+      });
     } catch (err) {
       res.status(502).json({ error: (err as Error).message });
     }
   }
 );
+
+/**
+ * 🔄 Reset Legacy OCR Stats: delete the pre-V2 screenshot-era settled data so
+ * the public Track Record cleanly reflects the V2 accuracy engine. Admin only.
+ */
+predictionsRouter.post('/reset-legacy-ocr', authenticate, requireRole('ADMIN'), async (_req, res) => {
+  try {
+    const summary = await resetLegacyOcrStats();
+    res.json({ summary });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
 
 // ---- Admin: 555Mix past-results screenshot settlement ----
 
