@@ -28,38 +28,19 @@ import { getMatchFormContext, type TeamFormSummary } from './teamForm';
  *      marked VIP and the rest FREE.
  */
 
-export const SLATE_MAX_FIXTURES = 25;
+export const SLATE_MAX_FIXTURES = 40;
 
 /** Rolling window (hours) used instead of the server clock to keep the slate fresh. */
-export const SLATE_UPCOMING_WINDOW_HOURS = 36;
+export const SLATE_UPCOMING_WINDOW_HOURS = 48;
 
 const MAJOR_LEAGUE_KEYWORDS = [
-  'premier league',
-  'la liga',
-  'laliga',
-  'serie a',
-  'bundesliga',
-  'ligue 1',
-  'champions league',
-  'europa league',
-  'championship',
-  'eredivisie',
-  'primeira',
-  'league one',
-  'copa del rey',
-  'coppa italia',
-  'coupe de france',
-  'dfb pokal',
-  'fa cup',
-  'a-league',
-  'major league soccer',
-  'turkish super lig',
-  'south african premiership',
-  'caf champions',
-  'afc champions',
-  'concacaf',
-  'libertadores',
-  'sudamericana',
+  'premier league','la liga','laliga','serie a','bundesliga','ligue 1','champions league','europa league','conference league',
+  'championship','league one','league two','eredivisie','primeira','belgian pro','pro league','super lig','scottish premiership',
+  'greek super','austrian bundesliga','swiss super','superliga','eliteserien','allsvenskan',
+  'copa del rey','coppa italia','coupe de france','dfb pokal','fa cup','efl cup','league cup',
+  'major league soccer','mls','liga mx','brasileirao','serie a brazil','argentine','primera division',
+  'saudi pro','j1 league','j.league','k league','a-league',
+  'sudamericana','libertadores','concacaf','caf champions','afc champions'
 ];
 
 export interface SlateFixture {
@@ -186,6 +167,7 @@ export async function isTodaysSlateEmpty(now: Date = new Date()): Promise<boolea
 /** True when a league name looks like a top-tier competition worth auto-picking. */
 export function isMajorLeague(league: string): boolean {
   const label = league.toLowerCase();
+  if (/\b(u\d{2}|under[- ]?\d{2}|women|woman|reserve|youth|friendly)\b/.test(label)) return false;
   return MAJOR_LEAGUE_KEYWORDS.some((keyword) => label.includes(keyword));
 }
 
@@ -510,6 +492,8 @@ export async function fetchSlateFixtures(_now: Date): Promise<SlateFetchResult> 
   const espn: SlateFixture[] = [];
   for (const event of snapshot.events) {
     if (isFinishedEvent(event)) continue;
+    const state = String(event.status ?? '').toLowerCase();
+    if (state && state !== 'pre' && state !== 'scheduled' && state !== 'status_scheduled') continue;
     if (!isMajorLeague(event.league)) continue;
     if (!event.kickoff || !withinUpcomingWindow(event.kickoff, anchor)) continue;
     const fixture = slateFromEspnEvent(event);
@@ -594,10 +578,16 @@ type PublishedMatchRef = { homeTeam: string; awayTeam: string; kickoff: Date };
 async function alreadyPublishedMatches(reference: Date): Promise<PublishedMatchRef[]> {
   const start = footballDayStart(reference);
   const end = footballDayEnd(reference);
-  return prisma.match.findMany({
-    where: { kickoff: { gte: start, lte: end } },
-    select: { homeTeam: true, awayTeam: true, kickoff: true },
+  // Only skip when a PUBLISHED prediction already exists (not merely a match row).
+  const rows = await prisma.prediction.findMany({
+    where: {
+      publishedAt: { not: undefined },
+      isSkipped: false,
+      match: { kickoff: { gte: start, lte: end } },
+    },
+    include: { match: { select: { homeTeam: true, awayTeam: true, kickoff: true } } },
   });
+  return rows.map((r) => r.match);
 }
 
 function isSameFootballDay(a: Date | string, b: Date | string): boolean {
@@ -695,6 +685,8 @@ export interface PreparedSlateItem {
   /** Auto-synced items are publish-ready and need no manual approval. */
   published?: boolean;
   status?: string;
+  /** Internal: mark top headline fixtures for Groq analysis. */
+  useGroq?: boolean;
 }
 
 export interface AutoSlateOutput {
@@ -795,16 +787,30 @@ export async function runAutoSlate(
     const items: PreparedSlateItem[] = [];
     const analysed: SlateFixture[] = [];
     const failedMatches: string[] = [];
-    const batchSize = Math.max(1, options.batchSize ?? 3);
-    const batchDelayMs = Math.max(0, options.batchDelayMs ?? 300);
+    const batchSize = Math.max(1, options.batchSize ?? 5);
+    const batchDelayMs = Math.max(0, options.batchDelayMs ?? 0);
 
     // Bounded concurrency: 3 matches at a time, short pause between batches.
     // Each prepared item is handed to `onItem` immediately so the caller can
     // persist it before the rest of the slate finishes.
+    const scoreHeadline = (f: SlateFixture) => {
+      const l = f.league.toLowerCase();
+      if (/(champions league|premier league|la liga\b|serie a\b|bundesliga\b|ligue 1\b|europa league)/.test(l)) return 3;
+      if (/(championship|eredivisie|primeira|liga mx|brasileirao|mls|major league soccer|saudi|j1|serie b|la liga 2)/.test(l)) return 2;
+      return 1;
+    };
+    const rankedForGroq = [...incoming]
+      .map((fixture, idx) => ({ fixture, idx, score: scoreHeadline(fixture) + (fixture.consensus ? 0.5 : 0) }))
+      .sort((a, b) => b.score - a.score || a.idx - b.idx)
+      .slice(0, 12)
+      .map((x) => x.idx);
+    const groqSet = new Set(rankedForGroq);
+
     for (let index = 0; index < incoming.length; index += batchSize) {
       const batch = incoming.slice(index, index + batchSize);
       await Promise.all(
-        batch.map(async (fixture) => {
+        batch.map(async (fixture, batchOffset) => {
+          const absoluteIndex = index + batchOffset;
           try {
             const consensus: MarketConsensus | null = fixture.consensus ?? null;
             const conversion = convertConsensusToMyanmar(consensus);
@@ -824,7 +830,7 @@ export async function runAutoSlate(
                 : derived?.goalTotalSide ?? 'OVER';
             const favoriteSide = conversion.favoriteSide ?? derived?.favoriteSide ?? '';
 
-            const item: PreparedSlateItem = {
+            const item: PreparedSlateItem & { useGroq?: boolean } = {
               league: fixture.league,
               homeTeam: fixture.homeTeam,
               awayTeam: fixture.awayTeam,
@@ -837,6 +843,7 @@ export async function runAutoSlate(
               marketConsensus: consensus ?? null,
               published: true,
               status: 'PUBLISHED',
+              useGroq: groqSet.has(absoluteIndex),
             };
             items.push(item);
             analysed.push(fixture);

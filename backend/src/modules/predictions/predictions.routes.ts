@@ -550,11 +550,34 @@ interface SkippedDetail {
   index: number;
 }
 
+function isHeadlineLeague(league: string): number {
+  const l = league.toLowerCase();
+  if (/(champions league|premier league|la liga\b|serie a\b|bundesliga\b|ligue 1\b|europa league)/.test(l)) return 3;
+  if (/(championship|eredivisie|primeira|primeira liga|liga mx|brasileirao|mls|major league soccer|saudi|j1|serie b|la liga 2)/.test(l)) return 2;
+  return 1;
+}
+
 async function prepareAutoPublishItems(
   rawItems: any[],
-  allowMissingOdds: boolean
+  allowMissingOdds: boolean,
+  options: { groqLimit?: number } = {}
 ): Promise<PreparedImportItem[]> {
   const prepared: PreparedImportItem[] = [];
+  const groqLimit = options.groqLimit ?? (allowMissingOdds ? 12 : rawItems.length);
+
+  // Rank so top headline matches use Groq; rest use deterministic fast path.
+  const ranked = rawItems
+    .map((raw, originalIndex) => ({ raw, originalIndex }))
+    .sort((a, b) => {
+      const la = isHeadlineLeague(String(a.raw?.league ?? ''));
+      const lb = isHeadlineLeague(String(b.raw?.league ?? ''));
+      if (lb !== la) return lb - la;
+      const ca = a.raw?.marketConsensus ? 1 : 0;
+      const cb = b.raw?.marketConsensus ? 1 : 0;
+      if (cb !== ca) return cb - ca;
+      return a.originalIndex - b.originalIndex;
+    });
+  const groqOriginalIndexes = new Set(ranked.slice(0, Math.max(0, groqLimit)).map((r) => r.originalIndex));
 
   // Process strictly sequentially (one AI call at a time) with a 1.5-2s
   // stagger and per-call exponential backoff, so rate limits never break a
@@ -597,20 +620,35 @@ async function prepareAutoPublishItems(
           : favoriteSide ?? 'HOME';
     const goalTotalSide = raw?.goalTotalSide === 'UNDER' ? 'UNDER' : 'OVER';
 
-    const draft = await generateDraftWithBackoff({
-      league,
-      homeTeam,
-      awayTeam,
-      kickoff: kickoff.toISOString(),
-      bodyOddsRaw: bodyOddsRaw ?? undefined,
-      favoriteSide,
-      bodySelection: bodyOddsRaw ? bodySelection : undefined,
-      goalTotalRaw: goalTotalRaw ?? undefined,
-      goalTotalSide: goalTotalRaw ? goalTotalSide : undefined,
-      marketConsensus: consensusOverride(raw?.marketConsensus),
-    });
+    const useGroq = typeof (raw as any)?.useGroq === 'boolean' ? Boolean((raw as any).useGroq) : groqOriginalIndexes.has(index);
+    const draft = useGroq
+      ? await generateDraftWithBackoff({
+          league,
+          homeTeam,
+          awayTeam,
+          kickoff: kickoff.toISOString(),
+          bodyOddsRaw: bodyOddsRaw ?? undefined,
+          favoriteSide,
+          bodySelection: bodyOddsRaw ? bodySelection : undefined,
+          goalTotalRaw: goalTotalRaw ?? undefined,
+          goalTotalSide: goalTotalRaw ? goalTotalSide : undefined,
+          marketConsensus: consensusOverride(raw?.marketConsensus),
+        })
+      : await generatePredictionDraft({
+          league,
+          homeTeam,
+          awayTeam,
+          kickoff: kickoff.toISOString(),
+          bodyOddsRaw: bodyOddsRaw ?? undefined,
+          favoriteSide,
+          bodySelection: bodyOddsRaw ? bodySelection : undefined,
+          goalTotalRaw: goalTotalRaw ?? undefined,
+          goalTotalSide: goalTotalRaw ? goalTotalSide : undefined,
+          marketConsensus: consensusOverride(raw?.marketConsensus),
+          providerOverride: 'fallback',
+        } as any);
 
-    if (!draft) continue; // graceully skip a fixture the AI could not draft.
+    if (!draft) continue; // gracefully skip a fixture the AI could not draft.
 
     // No body line available: never publish a handicap pick without one.
     const tipType =
@@ -664,8 +702,9 @@ async function prepareAutoPublishItems(
       console.warn(`[auto-sync] skipped ${label}: ${(err as Error)?.message ?? 'unknown error'}`);
     }
 
-    // Stagger between AI calls: 1.5-2s, inferred wildcard https://
-    if (index < rawItems.length - 1) await sleep(staggerDelay());
+    // Stagger between Groq AI calls only (deterministic path must stay fast).
+    const didGroq = typeof (raw as any)?.useGroq === 'boolean' ? Boolean((raw as any).useGroq) : groqOriginalIndexes.has(index);
+    if (didGroq && index < rawItems.length - 1) await sleep(staggerDelay());
   }
   return prepared;
 }

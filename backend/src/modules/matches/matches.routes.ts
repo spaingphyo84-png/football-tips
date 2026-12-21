@@ -45,7 +45,16 @@ matchesRouter.post('/clear-pending', async (_req, res) => {
     select: { id: true },
   });
 
-  const ids = pendingMatches.map((match) => match.id);
+  const orphanMatches = await prisma.match.findMany({
+    where: {
+      kickoff: { gte: dayStart, lte: dayEnd },
+      archivedAt: null,
+      predictions: { none: {} },
+    },
+    select: { id: true },
+  });
+
+  const ids = [...new Set([...pendingMatches.map((m) => m.id), ...orphanMatches.map((m) => m.id)])];
   if (ids.length === 0) {
     res.json({ deletedMatches: 0, deletedPredictions: 0, dayStart: dayStart.toISOString(), dayEnd: dayEnd.toISOString() });
     return;

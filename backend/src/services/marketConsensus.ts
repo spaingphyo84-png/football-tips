@@ -198,17 +198,14 @@ export async function fetchUpcomingEspnEvents(
 
 /** ESPN league slugs covered by the auto-daily slate. */
 export const ESPN_LEAGUE_SLUGS = [
-  'eng.1',
-  'esp.1',
-  'ita.1',
-  'ger.1',
-  'fra.1',
-  'uefa.champions',
-  'uefa.europa',
-  'eng.2',
-  'ned.1',
-  'por.1',
-  'usa.1',
+  // Top European & Cups
+  'eng.1', 'esp.1', 'ita.1', 'ger.1', 'fra.1', 'uefa.champions', 'uefa.europa', 'uefa.europa.conf',
+  // European 2nd tiers & cups
+  'eng.2', 'eng.3', 'eng.4', 'eng.fa', 'eng.league_cup', 'esp.2', 'ita.2', 'ger.2', 'fra.2',
+  // Other major European leagues
+  'ned.1', 'por.1', 'bel.1', 'tur.1', 'sco.1', 'gre.1', 'aut.1', 'sui.1', 'den.1', 'nor.1', 'swe.1',
+  // Americas & Asia
+  'usa.1', 'mex.1', 'bra.1', 'arg.1', 'ksa.1', 'jpn.1', 'kor.1', 'aus.1',
 ];
 
 /** Human-readable labels for the slugs above (ESPN omits league names in events). */
@@ -220,10 +217,35 @@ export const ESPN_LEAGUE_NAMES: Record<string, string> = {
   'fra.1': 'Ligue 1',
   'uefa.champions': 'UEFA Champions League',
   'uefa.europa': 'UEFA Europa League',
+  'uefa.europa.conf': 'UEFA Europa Conference League',
   'eng.2': 'EFL Championship',
+  'eng.3': 'EFL League One',
+  'eng.4': 'EFL League Two',
+  'eng.fa': 'FA Cup',
+  'eng.league_cup': 'EFL Cup',
+  'esp.2': 'La Liga 2',
+  'ita.2': 'Serie B',
+  'ger.2': 'Bundesliga 2',
+  'fra.2': 'Ligue 2',
   'ned.1': 'Eredivisie',
   'por.1': 'Primeira Liga',
+  'bel.1': 'Belgian Pro League',
+  'tur.1': 'Turkish Super Lig',
+  'sco.1': 'Scottish Premiership',
+  'gre.1': 'Greek Super League',
+  'aut.1': 'Austrian Bundesliga',
+  'sui.1': 'Swiss Super League',
+  'den.1': 'Danish Superliga',
+  'nor.1': 'Eliteserien',
+  'swe.1': 'Allsvenskan',
   'usa.1': 'Major League Soccer',
+  'mex.1': 'Liga MX',
+  'bra.1': 'Brasileirao Serie A',
+  'arg.1': 'Argentine Primera Division',
+  'ksa.1': 'Saudi Pro League',
+  'jpn.1': 'J1 League',
+  'kor.1': 'K League 1',
+  'aus.1': 'A-League',
   all: 'ESPN Soccer',
 };
 
@@ -413,7 +435,7 @@ function matchEspnEvent(
 
     if (Number.isFinite(kickoffMs) && event.kickoff) {
       const eventMs = new Date(event.kickoff).getTime();
-      if (Number.isFinite(eventMs) && Math.abs(eventMs - kickoffMs) > 36 * 60 * 60 * 1000) continue;
+      if (Number.isFinite(eventMs) && Math.abs(eventMs - kickoffMs) > 48 * 60 * 60 * 1000) continue;
     }
 
     if (!best || score > best.score) best = { event, score };

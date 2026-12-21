@@ -448,7 +448,7 @@ async function chatCompletionJson(options: {
   return parseJsonContent(content);
 }
 
-function buildFallbackDraft(
+function buildDeterministicDraft(
   input: AiDraftInput,
   body: NormalizedMyanmarOdds | null,
   goal: NormalizedMyanmarOdds | null
@@ -469,34 +469,62 @@ function buildFallbackDraft(
     tipType = 'ASIAN_HANDICAP';
     tip = `${input.awayTeam} ${input.bodyOddsRaw} (underdog)`;
     recommendedPick = `အဝေး ${input.awayTeam} ${input.bodyOddsRaw} (underdog) ရွေးပါ`;
-    confidence = 63;
+    confidence = 69;
   } else if (pickHomeUnderdog) {
     tipType = 'ASIAN_HANDICAP';
     tip = `${input.homeTeam} ${input.bodyOddsRaw} (underdog)`;
     recommendedPick = `အိမ်ရှင် ${input.homeTeam} ${input.bodyOddsRaw} (underdog) ရွေးပါ`;
-    confidence = 63;
+    confidence = 69;
   } else if (body) {
     tipType = 'ASIAN_HANDICAP';
     const favTeam = favAway ? input.awayTeam : input.homeTeam;
     tip = `${favTeam} ${input.bodyOddsRaw}`;
     recommendedPick = `${favAway ? 'အဝေး' : 'အိမ်ရှင်'} ${favTeam} ${input.bodyOddsRaw} ရွေးပါ`;
-    confidence = 64;
+    confidence = 72;
   } else if (pickGoal) {
     tipType = side;
     tip = `${side === 'OVER' ? 'Over' : 'Under'} ${goal?.goalLine ?? ''}`.trim();
     recommendedPick = side === 'OVER' ? `ဂိုးပေါ် Over ${goal?.goalLine ?? ''} ရွေးပါ` : `ဂိုးအောက် Under ${goal?.goalLine ?? ''} ရွေးပါ`;
-    confidence = 62;
+    confidence = 68;
   }
 
-  const lineText = body
-    ? `Body ${input.bodyOddsRaw}`
-    : goal
-      ? `Goal ${input.goalTotalRaw}`
-      : 'odds မရှင်းလင်း';
-  const analysis = body
-    ? `${lineText} အပေါ် မူတည်၍ ${favAway ? input.awayTeam : input.homeTeam} ဘက်မှ ဦးစားပေးထားသော်လည်း တန်ဖိုးအနေဖြင့် ${recommendedPick.replace(' ရွေးပါ', '')} ကို ဦးစားပေးပါသည်။`.slice(0, 250)
-    : `${input.homeTeam} vs ${input.awayTeam} ပွဲအတွက် ${lineText} ကို အခြေခံ၍ သတိထားရွေးချယ်သင့်သော ဈေးကွက်ဖြစ်ပါသည်။`.slice(0, 250);
+  const consensus: any = (input as any).consensus ?? (input as any).marketConsensus;
+  const homeForm = consensus?.form?.home;
+  const awayForm = consensus?.form?.away;
+  const homePpg = homeForm && homeForm.played > 0 ? (homeForm.wins * 3 + homeForm.draws) / homeForm.played : 1.25;
+  const awayPpg = awayForm && awayForm.played > 0 ? (awayForm.wins * 3 + awayForm.draws) / awayForm.played : 1.1;
+  const homeAtt = homeForm?.avgScored ?? 1.3;
+  const awayAtt = awayForm?.avgScored ?? 1.1;
+  const homeDef = homeForm?.avgConceded ?? 1.15;
+  const awayDef = awayForm?.avgConceded ?? 1.25;
+  const diff = (homePpg - awayPpg) * 0.55 + (homeAtt - awayDef - (awayAtt - homeDef)) * 0.35;
 
+  let homeGoals = 1;
+  let awayGoals = 1;
+  if (diff >= 1.1) { homeGoals = 2; awayGoals = 0; }
+  else if (diff >= 0.55) { homeGoals = 2; awayGoals = 1; }
+  else if (diff >= 0.2) { homeGoals = 1; awayGoals = 0; }
+  else if (diff <= -1.1) { homeGoals = 0; awayGoals = 2; }
+  else if (diff <= -0.55) { homeGoals = 1; awayGoals = 2; }
+  else if (diff <= -0.2) { homeGoals = 0; awayGoals = 1; }
+  else {
+    const totalHint = (homeAtt + awayDef + awayAtt + homeDef) / 2;
+    if (totalHint >= 3.0) { homeGoals = 2; awayGoals = 1; }
+    else if (totalHint <= 2.0) { homeGoals = 1; awayGoals = 0; }
+    else { homeGoals = 1; awayGoals = 1; }
+  }
+
+  if (goal) {
+    const total = homeGoals + awayGoals;
+    if (input.goalTotalSide === 'OVER' && total <= goal.goalLine) {
+      if (homeGoals >= awayGoals) homeGoals += 1; else awayGoals += 1;
+    }
+    if (input.goalTotalSide === 'UNDER' && total > goal.goalLine) {
+      if (homeGoals >= awayGoals && homeGoals > 0) homeGoals -= 1; else if (awayGoals > 0) awayGoals -= 1;
+    }
+  }
+  if (tipType === 'BTTS_YES' && (homeGoals === 0 || awayGoals === 0)) { if (homeGoals === 0) homeGoals = 1; else awayGoals = 1; }
+  if (tipType === 'BTTS_NO' && homeGoals > 0 && awayGoals > 0) { if (homeGoals >= awayGoals) awayGoals = 0; else homeGoals = 0; }
   const selectedSide =
     tipType === 'OVER' || tipType === 'UNDER'
       ? (tipType as 'OVER' | 'UNDER')
@@ -509,9 +537,18 @@ function buildFallbackDraft(
             : tipType === 'HOME_WIN'
               ? 'HOME'
               : null;
+  if (selectedSide === 'HOME' && homeGoals <= awayGoals) homeGoals = awayGoals + 1;
+  if (selectedSide === 'AWAY' && awayGoals <= homeGoals) awayGoals = homeGoals + 1;
+
+  const predictedScore = `${Math.max(0, homeGoals)} - ${Math.max(0, awayGoals)}`;
+  const conf = Math.max(66, Math.min(78, 66 + Math.round(Math.min(12, Math.abs(diff) * 8))));
+  const analysis = body
+    ? `${input.homeTeam} vs ${input.awayTeam}: form/standing trend နှင့် Myanmar line ${input.bodyOddsRaw} ကို အခြေခံ၍ ${recommendedPick.replace(' ရွေးပါ', '')} ဘက်ကို ဦးစားပေးသည်။`
+    : `${input.homeTeam} vs ${input.awayTeam}: goal trend နှင့် ${goal ? `Goal ${input.goalTotalRaw}` : 'market line'} ကို အခြေခံ၍ ${recommendedPick.replace(' ရွေးပါ', '')} သည် တန်ဖိုးရှိသည်။`;
+
   const baseSpecial = defaultSpecialMarkets(input, body, goal, selectedSide);
   const special = reconcileSpecialMarkets({
-    predictedScore: '1 - 1',
+    predictedScore,
     specialDoubleChance: baseSpecial.doubleChance,
     specialBtts: baseSpecial.btts,
     specialHtFt: baseSpecial.htFt,
@@ -522,17 +559,25 @@ function buildFallbackDraft(
   return {
     tipType,
     tip,
-    confidence,
-    analysis,
-    predictedScore: '1 - 1',
+    confidence: conf,
+    analysis: trimAnalysis(analysis, analysis),
+    predictedScore,
     recommendedPick,
-    provider: 'fallback',
+    provider: 'deterministic',
     bestSpecialMarketType: special.best,
     bestSpecialMarketPick: pickForBest(special),
     specialDoubleChance: special.doubleChance,
     specialBtts: special.btts,
     specialHtFt: special.htFt,
   };
+}
+
+function buildFallbackDraft(
+  input: AiDraftInput,
+  body: NormalizedMyanmarOdds | null,
+  goal: NormalizedMyanmarOdds | null
+): DraftLike {
+  return buildDeterministicDraft(input, body, goal);
 }
 
 async function groqDraft(
@@ -644,7 +689,8 @@ async function enrichWithLiveForm(input: AiDraftInput): Promise<AiDraftInput> {
   }
 }
 
-export async function generatePredictionDraft(input: AiDraftInput): Promise<AiDraft> {
+export async function generatePredictionDraft(input: AiDraftInput & { providerOverride?: 'groq' | 'mock' | 'fallback' | 'deterministic' }): Promise<AiDraft> {
+  const providerOverride = input.providerOverride;
   const consensus =
     input.marketConsensus !== undefined
       ? input.marketConsensus
@@ -669,7 +715,9 @@ export async function generatePredictionDraft(input: AiDraftInput): Promise<AiDr
           awayStats: 'See international market form context above (same source).',
         }
       : input;
-  const enriched = await enrichWithLiveForm(seed);
+  const enriched = (providerOverride === 'deterministic' || providerOverride === 'fallback')
+    ? seed
+    : await enrichWithLiveForm(seed);
   const body = enriched.bodyOddsRaw ? parseMyanmarOdds(enriched.bodyOddsRaw) : null;
   const goal = enriched.goalTotalRaw ? parseMyanmarOdds(enriched.goalTotalRaw) : null;
 
@@ -677,9 +725,10 @@ export async function generatePredictionDraft(input: AiDraftInput): Promise<AiDr
   if (enriched.goalTotalRaw && !goal) throw new Error('Invalid Myanmar goal total odds notation');
 
   const grounded = { ...enriched, marketConsensus: consensus };
-  const provider = env.ai.provider;
+  const provider = input.providerOverride ?? (env.ai.provider as any);
   let raw: DraftLike;
-  if (provider === 'groq') raw = await groqDraft(grounded, body, goal);
+  if (provider === 'deterministic' || provider === 'fallback') raw = buildDeterministicDraft(grounded, body, goal);
+  else if (provider === 'groq') raw = await groqDraft(grounded, body, goal);
   else if (provider === 'openai') raw = await openAiDraft(grounded, body, goal);
   else if (provider === 'anthropic') raw = await anthropicDraft(grounded, body, goal);
   else if (provider === 'mock') raw = buildFallbackDraft(grounded, body, goal);
