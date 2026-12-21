@@ -107,25 +107,75 @@ export function PredictionCard({
         {hasResult && <ResultBadge status={prediction.resultStatus} />}
       </div>
 
-      {('bestSpecialMarketPick' in prediction || 'bestSpecialMarketType' in prediction) && (
-        <div className="relative overflow-hidden rounded-xl border border-cyan-200/70 bg-cyan-50/70 px-3 py-2 dark:border-cyan-900/50 dark:bg-cyan-950/20">
-          <p className="text-[11px] font-semibold uppercase tracking-wide text-cyan-700 dark:text-cyan-300">
-            Best Special Market
-          </p>
-          {locked ? (
-            <>
-              <p className="mt-1 select-none text-sm font-semibold text-slate-600 blur-sm filter dark:text-slate-300">
-                1X (Home or Draw)
-              </p>
-              <div className="pointer-events-none absolute inset-x-0 bottom-0 top-6 bg-gradient-to-t from-cyan-50/80 to-transparent dark:from-cyan-950/30" />
-            </>
-          ) : (
-            <p className="mt-1 text-sm font-semibold text-slate-800 dark:text-slate-100">
-              {('bestSpecialMarketPick' in prediction && prediction.bestSpecialMarketPick) || '—'}
+      {(() => {
+        const p: any = prediction;
+        const pick = typeof p.bestSpecialMarketPick === 'string' ? p.bestSpecialMarketPick : '';
+        const normDc = (v: any) => {
+          const s = String(v ?? '').toUpperCase();
+          if (/\b1\s*X\b/.test(s) || s.includes('HOME OR DRAW')) return '1X';
+          if (/\bX\s*2\b/.test(s) || s.includes('DRAW OR AWAY')) return 'X2';
+          if (/\b12\b/.test(s) || s.includes('HOME OR AWAY')) return '12';
+          return null;
+        };
+        const normBtts = (v: any) => {
+          const s = String(v ?? '').toUpperCase();
+          if (/\bYES\b/.test(s) || /\bGG\b/.test(s)) return 'Yes';
+          if (/\bNO\b/.test(s) || /\bNG\b/.test(s)) return 'No';
+          return null;
+        };
+        const normHt = (v: any) => {
+          const s = String(v ?? '').toUpperCase().replace(/\s+/g, '');
+          const m = s.match(/([12X])\/([12X])/);
+          return m ? `${m[1]}/${m[2]}` : null;
+        };
+        const dc = normDc(p.specialDoubleChance) ?? normDc(pick) ?? (p.bodySelection === 'AWAY' ? 'X2' : '1X');
+        const btts = normBtts(p.specialBtts) ?? normBtts(pick) ?? ((p.goalGoalLine ?? 2) >= 3 ? 'Yes' : 'No');
+        const htft = normHt(p.specialHtFt) ?? normHt(pick) ?? (p.bodySelection === 'AWAY' ? 'X/2' : '1/1');
+        const best = (p.bestSpecialMarketType === 'DOUBLE_CHANCE' || p.bestSpecialMarketType === 'BTTS' || p.bestSpecialMarketType === 'HT_FT')
+          ? p.bestSpecialMarketType
+          : (normDc(pick) ? 'DOUBLE_CHANCE' : normBtts(pick) ? 'BTTS' : normHt(pick) ? 'HT_FT' : 'DOUBLE_CHANCE');
+
+        const items = [
+          { key: 'DOUBLE_CHANCE' as const, label: 'Double Chance', value: dc },
+          { key: 'BTTS' as const, label: 'BTTS', value: btts },
+          { key: 'HT_FT' as const, label: 'HT / FT', value: htft },
+        ];
+
+        return (
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/40">
+            <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              Special Markets
             </p>
-          )}
-        </div>
-      )}
+            <div className="grid grid-cols-3 gap-2">
+              {items.map((item) => {
+                const isBest = best === item.key;
+                return (
+                  <div
+                    key={item.key}
+                    className={`relative rounded-lg border px-2 py-2 text-center ${
+                      isBest
+                        ? 'border-amber-400/80 bg-amber-50 shadow-[0_0_0_1px_rgba(251,191,36,0.35),0_8px_20px_-12px_rgba(245,158,11,0.9)] dark:border-amber-500/60 dark:bg-amber-950/20'
+                        : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900/60'
+                    }`}
+                  >
+                    {isBest && (
+                      <span className="absolute -top-2 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-amber-500 px-1.5 py-0.5 text-[9px] font-bold text-white shadow">
+                        ★ BEST
+                      </span>
+                    )}
+                    <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                      {item.label}
+                    </p>
+                    <p className={`mt-1 text-sm font-bold ${locked ? 'select-none blur-sm filter text-slate-500' : isBest ? 'text-amber-700 dark:text-amber-300' : 'text-slate-800 dark:text-slate-100'}`}>
+                      {locked ? (item.key === 'DOUBLE_CHANCE' ? '1X' : item.key === 'BTTS' ? 'Yes' : '1/1') : item.value}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
 
       <div>
         <div className="flex items-center justify-between text-sm">

@@ -68,14 +68,14 @@ function defaultSpecialMarketForMatch(match: {
   const body = match.bodyOddsRaw ? parseMyanmarOdds(match.bodyOddsRaw) : null;
   const goal = match.goalTotalRaw ? parseMyanmarOdds(match.goalTotalRaw) : null;
   const favAway = match.favoriteSide === 'AWAY';
-  if (body && body.goalLine === 0) {
-    return { type: 'DOUBLE_CHANCE', pick: favAway ? '1X (Home or Draw)' : 'X2 (Draw or Away)' };
-  }
-  if (goal) {
-    if (goal.goalLine >= 3 || match.goalTotalSide === 'UNDER') return { type: 'BTTS: No (NG)'.startsWith('BTTS') ? 'BTTS' : 'BTTS', pick: 'BTTS: No (NG)' };
-    if (goal.goalLine <= 2) return { type: 'HT_FT', pick: favAway ? 'HT/FT: X/2' : 'HT/FT: 1/1' };
-  }
-  return { type: 'DOUBLE_CHANCE', pick: favAway ? 'X2 (Draw or Away)' : '1X (Home or Draw)' };
+  const doubleChance = favAway ? 'X2 (Draw or Away)' : '1X (Home or Draw)';
+  const btts = (goal && (goal.goalLine >= 3 || match.goalTotalSide === 'UNDER')) ? 'No (NG)' : (goal && goal.goalLine <= 2 ? 'No (NG)' : 'Yes (GG)');
+  const htFt = favAway ? 'X/2' : '1/1';
+  let type: 'DOUBLE_CHANCE' | 'BTTS' | 'HT_FT' = 'DOUBLE_CHANCE';
+  if (goal && goal.goalLine >= 3) type = 'BTTS';
+  else if (goal && goal.goalLine <= 2.2 && !favAway) type = 'HT_FT';
+  if (body && body.goalLine === 0) type = 'DOUBLE_CHANCE';
+  return { type, doubleChance, btts, htFt };
 }
 
 function draftFromExtractedMatch(match: ExtractedMatch) {
@@ -115,6 +115,7 @@ function draftFromExtractedMatch(match: ExtractedMatch) {
   }
 
   const special = defaultSpecialMarketForMatch(match);
+  const pick = special.type === 'BTTS' ? `BTTS: ${special.btts}` : special.type === 'HT_FT' ? `HT/FT: ${special.htFt}` : special.doubleChance;
   return {
     tipType,
     tip,
@@ -124,7 +125,10 @@ function draftFromExtractedMatch(match: ExtractedMatch) {
     recommendedPick: tip,
     draftProvider: 'extract',
     bestSpecialMarketType: special.type,
-    bestSpecialMarketPick: special.pick,
+    bestSpecialMarketPick: pick,
+    specialDoubleChance: special.doubleChance,
+    specialBtts: special.btts,
+    specialHtFt: special.htFt,
   };
 }
 
@@ -195,8 +199,58 @@ async function alignExtractedDraft(
   };
 }
 
+function normalizeDc(v: unknown): string | null {
+  const raw = typeof v === 'string' ? v.trim().toUpperCase() : '';
+  if (/\b1\s*X\b/.test(raw) || raw.includes('HOME OR DRAW')) return '1X (Home or Draw)';
+  if (/\bX\s*2\b/.test(raw) || raw.includes('DRAW OR AWAY')) return 'X2 (Draw or Away)';
+  if (/\b12\b/.test(raw) || raw.includes('HOME OR AWAY')) return '12 (Home or Away)';
+  return null;
+}
+function normalizeBtts(v: unknown): string | null {
+  const raw = typeof v === 'string' ? v.trim().toUpperCase() : '';
+  if (/\bYES\b/.test(raw) || /\bGG\b/.test(raw)) return 'Yes (GG)';
+  if (/\bNO\b/.test(raw) || /\bNG\b/.test(raw)) return 'No (NG)';
+  return null;
+}
+function normalizeHtft(v: unknown): string | null {
+  const raw = typeof v === 'string' ? v.trim().toUpperCase().replace(/\s+/g, '') : '';
+  const m = raw.match(/([12X])\/([12X])/);
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+function inferSpecialMarkets(prediction: any) {
+  const existingDc = normalizeDc(prediction.specialDoubleChance);
+  const existingBtts = normalizeBtts(prediction.specialBtts);
+  const existingHtft = normalizeHtft(prediction.specialHtFt);
+  const bestType = (prediction.bestSpecialMarketType === 'DOUBLE_CHANCE' || prediction.bestSpecialMarketType === 'BTTS' || prediction.bestSpecialMarketType === 'HT_FT')
+    ? prediction.bestSpecialMarketType
+    : (normalizeDc(prediction.bestSpecialMarketPick) ? 'DOUBLE_CHANCE' : normalizeBtts(prediction.bestSpecialMarketPick) ? 'BTTS' : normalizeHtft(prediction.bestSpecialMarketPick) ? 'HT_FT' : null);
+
+  const favAway = prediction.bodySelection === 'AWAY';
+  let dc = existingDc ?? (favAway ? 'X2 (Draw or Away)' : '1X (Home or Draw)');
+  let btts = existingBtts ?? (((prediction.goalGoalLine ?? 2) >= 3 || prediction.goalTotalSide === 'OVER') ? 'Yes (GG)' : 'No (NG)');
+  let htft = existingHtft ?? (favAway ? 'X/2' : '1/1');
+
+  // Backward compat: if only bestSpecialMarketPick exists, place it into the right slot.
+  const pick = typeof prediction.bestSpecialMarketPick === 'string' ? prediction.bestSpecialMarketPick : '';
+  const pickDc = normalizeDc(pick);
+  const pickBtts = normalizeBtts(pick);
+  const pickHtft = normalizeHtft(pick);
+  if (!existingDc && pickDc) dc = pickDc;
+  if (!existingBtts && pickBtts) btts = pickBtts;
+  if (!existingHtft && pickHtft) htft = pickHtft;
+
+  const resolvedBest = bestType ?? 'DOUBLE_CHANCE';
+  return { specialDoubleChance: dc, specialBtts: btts, specialHtFt: htft, bestSpecialMarketType: resolvedBest };
+}
+
 function serializePrediction(prediction: any, canViewFull: boolean) {
   const locked = !prediction.isFree && !canViewFull;
+  const specials = inferSpecialMarkets(prediction);
+  const bestPick = specials.bestSpecialMarketType === 'BTTS'
+    ? `BTTS: ${specials.specialBtts}`
+    : specials.bestSpecialMarketType === 'HT_FT'
+      ? `HT/FT: ${specials.specialHtFt}`
+      : specials.specialDoubleChance;
   return {
     id: prediction.id,
     matchId: prediction.matchId,
@@ -208,8 +262,11 @@ function serializePrediction(prediction: any, canViewFull: boolean) {
     analysis: locked ? null : prediction.analysis,
     predictedScore: locked ? null : prediction.predictedScore,
     recommendedPick: locked ? null : prediction.recommendedPick,
-    bestSpecialMarketType: prediction.bestSpecialMarketType ?? null,
-    bestSpecialMarketPick: locked ? null : (prediction.bestSpecialMarketPick ?? null),
+    bestSpecialMarketType: specials.bestSpecialMarketType,
+    bestSpecialMarketPick: locked ? null : (prediction.bestSpecialMarketPick ?? bestPick),
+    specialDoubleChance: locked ? null : specials.specialDoubleChance,
+    specialBtts: locked ? null : specials.specialBtts,
+    specialHtFt: locked ? null : specials.specialHtFt,
     isFree: prediction.isFree,
     isVip: !prediction.isFree,
     isBanker: prediction.isBanker,
@@ -306,6 +363,9 @@ interface PreparedImportItem {
     recommendedPick?: string | null;
     bestSpecialMarketType?: string | null;
     bestSpecialMarketPick?: string | null;
+    specialDoubleChance?: string | null;
+    specialBtts?: string | null;
+    specialHtFt?: string | null;
     isFree: boolean;
     bodyOddsRaw?: string | null;
     bodyGoalLine?: number | null;
@@ -372,11 +432,16 @@ function preparePublishItem(raw: any, index: number): PreparedImportItem {
   const bestSpecialMarketType =
     typeof raw?.bestSpecialMarketType === 'string' && raw.bestSpecialMarketType.trim()
       ? raw.bestSpecialMarketType.trim().toUpperCase().replace(/[\s/-]+/g, '_')
-      : null;
+      : (typeof raw?.bestSpecialMarket === 'string' && raw.bestSpecialMarket.trim()
+        ? raw.bestSpecialMarket.trim().toUpperCase().replace(/[\s/-]+/g, '_')
+        : null);
   const bestSpecialMarketPick =
     typeof raw?.bestSpecialMarketPick === 'string' && raw.bestSpecialMarketPick.trim()
       ? raw.bestSpecialMarketPick.trim()
       : null;
+  const specialDoubleChance = typeof raw?.specialDoubleChance === 'string' && raw.specialDoubleChance.trim() ? raw.specialDoubleChance.trim() : (typeof raw?.doubleChance === 'string' && raw.doubleChance.trim() ? raw.doubleChance.trim() : null);
+  const specialBtts = typeof raw?.specialBtts === 'string' && raw.specialBtts.trim() ? raw.specialBtts.trim() : (typeof raw?.btts === 'string' && raw.btts.trim() ? raw.btts.trim() : null);
+  const specialHtFt = typeof raw?.specialHtFt === 'string' && raw.specialHtFt.trim() ? raw.specialHtFt.trim() : (typeof raw?.htFt === 'string' && raw.htFt.trim() ? raw.htFt.trim() : null);
 
   return {
     vipEligible,
@@ -390,6 +455,9 @@ function preparePublishItem(raw: any, index: number): PreparedImportItem {
       recommendedPick,
       bestSpecialMarketType,
       bestSpecialMarketPick,
+      specialDoubleChance,
+      specialBtts,
+      specialHtFt,
       isFree,
       ...fields,
       bodySelection,
@@ -531,6 +599,9 @@ async function prepareAutoPublishItems(
           recommendedPick: draft.recommendedPick,
           bestSpecialMarketType: draft.bestSpecialMarketType ?? null,
           bestSpecialMarketPick: draft.bestSpecialMarketPick ?? null,
+          specialDoubleChance: (draft as any).specialDoubleChance ?? null,
+          specialBtts: (draft as any).specialBtts ?? null,
+          specialHtFt: (draft as any).specialHtFt ?? null,
           isFree: false,
           vipEligible: draft.vipEligible,
           bodyOddsRaw: bodyOddsRaw ?? undefined,
@@ -843,7 +914,14 @@ predictionsRouter.get('/', optionalAuth, async (req, res) => {
     });
     try {
       const missing = await prisma.prediction.findMany({
-        where: { bestSpecialMarketPick: null },
+        where: {
+          OR: [
+            { bestSpecialMarketPick: null },
+            { specialDoubleChance: null },
+            { specialBtts: null },
+            { specialHtFt: null },
+          ],
+        },
         include: { match: true },
         take: 60,
       });
@@ -856,9 +934,16 @@ predictionsRouter.get('/', optionalAuth, async (req, res) => {
           goalTotalRaw: p.goalTotalRaw,
           goalTotalSide: p.goalTotalSide,
         });
+        const pick = special.type === 'BTTS' ? `BTTS: ${special.btts}` : special.type === 'HT_FT' ? `HT/FT: ${special.htFt}` : special.doubleChance;
         await prisma.prediction.update({
           where: { id: p.id },
-          data: { bestSpecialMarketType: special.type, bestSpecialMarketPick: special.pick },
+          data: {
+            bestSpecialMarketType: special.type,
+            bestSpecialMarketPick: pick,
+            specialDoubleChance: special.doubleChance,
+            specialBtts: special.btts,
+            specialHtFt: special.htFt,
+          },
         });
       }
     } catch {

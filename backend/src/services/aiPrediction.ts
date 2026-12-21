@@ -35,6 +35,13 @@ export interface AiDraft extends AlignedDraft {
 
 export type BestSpecialMarketType = 'DOUBLE_CHANCE' | 'BTTS' | 'HT_FT';
 
+export interface SpecialMarkets {
+  doubleChance: string;
+  btts: string;
+  htFt: string;
+  best: BestSpecialMarketType;
+}
+
 const PREDICTION_MAX_TOKENS = 4096;
 
 const TIP_TYPES = [
@@ -84,9 +91,12 @@ FORM + ODDS VALUE FILTER:
 
 TRAP PENALTY: suspicious trap lines score BELOW 70 unless handicap direction, line, modifier and form all align. Never inflate confidence.
 
-BEST SPECIAL MARKET (must always include one highest-probability pick):
-- Choose exactly ONE best option among: Double Chance (1X / X2 / 12), BTTS (Yes/GG or No/NG), or HT/FT (1/1, X/1, X/2, 2/2, X/X, etc.).
-- Pick the safest/highest-probability option consistent with consensus + form + expected score.
+SPECIAL MARKETS (must include ALL 3 for every match):
+- Provide a pick for EVERY market:
+  1) Double Chance: "1X (Home or Draw)", "X2 (Draw or Away)", or "12 (Home or Away)"
+  2) BTTS: "Yes (GG)" or "No (NG)"
+  3) HT/FT: e.g. "1/1", "X/1", "X/2", "2/2", "X/X", "2/1"
+- Then choose the single highest-probability safest option as bestSpecialMarket.
 
 Return ONLY a JSON object with keys:
   "tipType" one of ${TIP_TYPES.join(', ')}
@@ -95,8 +105,10 @@ Return ONLY a JSON object with keys:
   "predictedScore" most likely final score as "H - A"
   "confidence" integer. MUST be 65-74 for normal picks, or 85-92 ONLY when international odds, team form and 555Mix line all agree on the exact same side. NEVER use 75-84. NEVER exceed 92.
   "analysis" CONCISE Burmese summary, MAX 2 sentences and MAX 250 characters total. Mention key form/goal-average reason and the odds/value reason.
-  "bestSpecialMarketType" one of DOUBLE_CHANCE, BTTS, HT_FT
-  "bestSpecialMarketPick" short clear pick label (e.g. "1X (Home or Draw)", "BTTS: Yes (GG)", "HT/FT: 1/1")
+  "doubleChance" one clear Double Chance pick
+  "btts" one clear BTTS pick
+  "htFt" one clear HT/FT pick
+  "bestSpecialMarket" one of DOUBLE_CHANCE, BTTS, HT_FT
 Return valid JSON only. No markdown fences. Never write long analysis.`;
 
 function buildUserPrompt(
@@ -173,59 +185,72 @@ function normalizeSpecialMarketType(value: unknown): 'DOUBLE_CHANCE' | 'BTTS' | 
   return BEST_SPECIAL_MARKET_TYPES.includes(raw as any) ? (raw as any) : null;
 }
 
-function defaultSpecialMarket(
+function defaultSpecialMarkets(
   input: AiDraftInput,
   body: NormalizedMyanmarOdds | null,
   goal: NormalizedMyanmarOdds | null,
   selectedSide: 'HOME' | 'AWAY' | 'OVER' | 'UNDER' | 'DRAW' | null
-): { type: 'DOUBLE_CHANCE' | 'BTTS' | 'HT_FT'; pick: string } {
-  const home = input.homeTeam;
-  const away = input.awayTeam;
+): SpecialMarkets {
   const favSide = input.favoriteSide === 'AWAY' ? 'AWAY' : 'HOME';
   const underdogIsSafe = body ? body.goalLine === 0 : false;
   const expectedGoals = (goal?.goalLine ?? 2) + (goal?.modifierPct ?? 0) / 100;
 
-  // Prefer Double Chance when a side is favored or handicap is level/small.
-  if (selectedSide === 'HOME' || (selectedSide !== 'AWAY' && favSide === 'HOME')) {
-    if (underdogIsSafe) return { type: 'DOUBLE_CHANCE', pick: 'X2 (Draw or Away)' };
-    return { type: 'DOUBLE_CHANCE', pick: '1X (Home or Draw)' };
-  }
-  if (selectedSide === 'AWAY') {
-    if (underdogIsSafe) return { type: 'DOUBLE_CHANCE', pick: '1X (Home or Draw)' };
-    return { type: 'DOUBLE_CHANCE', pick: 'X2 (Draw or Away)' };
+  let doubleChance = favSide === 'AWAY' ? 'X2 (Draw or Away)' : '1X (Home or Draw)';
+  if (selectedSide === 'HOME') doubleChance = '1X (Home or Draw)';
+  if (selectedSide === 'AWAY') doubleChance = 'X2 (Draw or Away)';
+  if (selectedSide === 'DRAW') doubleChance = favSide === 'AWAY' ? 'X2 (Draw or Away)' : '1X (Home or Draw)';
+  if (underdogIsSafe && selectedSide !== 'AWAY' && selectedSide !== 'HOME') {
+    // level line: keep favourite protection
+    doubleChance = favSide === 'AWAY' ? 'X2 (Draw or Away)' : '1X (Home or Draw)';
   }
 
-  // Goal markets: use BTTS when totals suggest open game, else HT/FT safety.
-  if (expectedGoals >= 2.4) {
-    return { type: 'BTTS', pick: 'BTTS: Yes (GG)' };
-  }
-  if (expectedGoals <= 2.0) {
-    return { type: 'BTTS', pick: 'BTTS: No (NG)' };
-  }
-  return { type: 'HT_FT', pick: favSide === 'AWAY' ? 'HT/FT: X/2' : 'HT/FT: 1/1' };
+  const btts = expectedGoals >= 2.45 ? 'Yes (GG)' : 'No (NG)';
+
+  let htFt = '1/1';
+  if (selectedSide === 'AWAY' || favSide === 'AWAY') htFt = 'X/2';
+  if (selectedSide === 'HOME' || favSide === 'HOME') htFt = expectedGoals <= 2.2 ? '1/1' : 'X/1';
+  if (selectedSide === 'AWAY') htFt = expectedGoals <= 2.2 ? '2/2' : 'X/2';
+  if (selectedSide === 'DRAW') htFt = 'X/X';
+
+  // Best: DC safest when fav/level line, BTTS when goal signal strong, HT/FT when very one-sided low-total.
+  let best: BestSpecialMarketType = 'DOUBLE_CHANCE';
+  if (expectedGoals >= 2.7 || expectedGoals <= 1.8) best = 'BTTS';
+  if (underdogIsSafe || selectedSide === 'HOME' || selectedSide === 'AWAY') best = 'DOUBLE_CHANCE';
+
+  return { doubleChance, btts, htFt, best };
 }
 
-function normalizeSpecialMarketPick(type: 'DOUBLE_CHANCE' | 'BTTS' | 'HT_FT', value: unknown, fallback: string): string {
-  const raw = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
-  const text = raw || fallback;
-  if (type === 'DOUBLE_CHANCE') {
-    const m = text.toUpperCase();
-    if (/\b1\s*X\b/.test(m) || m.includes('HOME OR DRAW')) return '1X (Home or Draw)';
-    if (/\bX\s*2\b/.test(m) || m.includes('DRAW OR AWAY')) return 'X2 (Draw or Away)';
-    if (/\b12\b/.test(m) || m.includes('HOME OR AWAY')) return '12 (Home or Away)';
-    return fallback;
-  }
-  if (type === 'BTTS') {
-    const m = text.toUpperCase();
-    if (/\bYES\b/.test(m) || /\bGG\b/.test(m)) return 'BTTS: Yes (GG)';
-    if (/\bNO\b/.test(m) || /\bNG\b/.test(m)) return 'BTTS: No (NG)';
-    return fallback;
-  }
-  // HT_FT
-  const m = text.toUpperCase().replace(/\s+/g, '');
-  const match = m.match(/([12X])\/([12X])/);
-  if (match) return `HT/FT: ${match[1]}/${match[2]}`;
+function normalizeDoubleChance(value: unknown, fallback: string): string {
+  const raw = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().toUpperCase() : '';
+  if (/\b1\s*X\b/.test(raw) || raw.includes('HOME OR DRAW')) return '1X (Home or Draw)';
+  if (/\bX\s*2\b/.test(raw) || raw.includes('DRAW OR AWAY')) return 'X2 (Draw or Away)';
+  if (/\b12\b/.test(raw) || raw.includes('HOME OR AWAY')) return '12 (Home or Away)';
   return fallback;
+}
+
+function normalizeBtts(value: unknown, fallback: string): string {
+  const raw = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().toUpperCase() : '';
+  if (/\bYES\b/.test(raw) || /\bGG\b/.test(raw)) return 'Yes (GG)';
+  if (/\bNO\b/.test(raw) || /\bNG\b/.test(raw)) return 'No (NG)';
+  return fallback;
+}
+
+function normalizeHtFt(value: unknown, fallback: string): string {
+  const raw = typeof value === 'string' ? value.replace(/\s+/g, '').trim().toUpperCase() : '';
+  const match = raw.match(/([12X])\/([12X])/);
+  if (match) return `${match[1]}/${match[2]}`;
+  return fallback;
+}
+
+function normalizeBestSpecialMarket(value: unknown, fallback: BestSpecialMarketType): BestSpecialMarketType {
+  const t = normalizeSpecialMarketType(value);
+  return t ?? fallback;
+}
+
+function pickForBest(markets: SpecialMarkets): string {
+  if (markets.best === 'BTTS') return `BTTS: ${markets.btts}`;
+  if (markets.best === 'HT_FT') return `HT/FT: ${markets.htFt}`;
+  return markets.doubleChance;
 }
 
 function normalizeDraft(
@@ -266,14 +291,20 @@ function normalizeDraft(
               : tipType === 'DRAW'
                 ? 'DRAW'
                 : null;
-  const fallbackSpecial = defaultSpecialMarket(
+  const fallbackSpecial = defaultSpecialMarkets(
     input ?? { league: '', homeTeam: 'Home', awayTeam: 'Away' },
     body,
     goal,
     selectedSide
   );
-  const specialType = normalizeSpecialMarketType(raw?.bestSpecialMarketType) ?? fallbackSpecial.type;
-  const specialPick = normalizeSpecialMarketPick(specialType, raw?.bestSpecialMarketPick, fallbackSpecial.pick);
+  const doubleChance = normalizeDoubleChance(raw?.doubleChance ?? raw?.specialDoubleChance, fallbackSpecial.doubleChance);
+  const btts = normalizeBtts(raw?.btts ?? raw?.specialBtts, fallbackSpecial.btts);
+  const htFt = normalizeHtFt(raw?.htFt ?? raw?.specialHtFt, fallbackSpecial.htFt);
+  const best = normalizeBestSpecialMarket(raw?.bestSpecialMarket ?? raw?.bestSpecialMarketType, fallbackSpecial.best);
+  const markets: SpecialMarkets = { doubleChance, btts, htFt, best };
+  const specialPick = typeof raw?.bestSpecialMarketPick === 'string' && raw.bestSpecialMarketPick.trim()
+    ? raw.bestSpecialMarketPick.trim()
+    : pickForBest(markets);
 
   return {
     tipType,
@@ -289,8 +320,11 @@ function normalizeDraft(
         ? raw.recommendedPick.trim()
         : tip,
     provider,
-    bestSpecialMarketType: specialType,
+    bestSpecialMarketType: best,
     bestSpecialMarketPick: specialPick,
+    specialDoubleChance: doubleChance,
+    specialBtts: btts,
+    specialHtFt: htFt,
   };
 }
 
@@ -418,7 +452,7 @@ function buildFallbackDraft(
             : tipType === 'HOME_WIN'
               ? 'HOME'
               : null;
-  const special = defaultSpecialMarket(input, body, goal, selectedSide);
+  const special = defaultSpecialMarkets(input, body, goal, selectedSide);
 
   return {
     tipType,
@@ -428,8 +462,11 @@ function buildFallbackDraft(
     predictedScore: '1 - 1',
     recommendedPick,
     provider: 'fallback',
-    bestSpecialMarketType: special.type,
-    bestSpecialMarketPick: special.pick,
+    bestSpecialMarketType: special.best,
+    bestSpecialMarketPick: pickForBest(special),
+    specialDoubleChance: special.doubleChance,
+    specialBtts: special.btts,
+    specialHtFt: special.htFt,
   };
 }
 

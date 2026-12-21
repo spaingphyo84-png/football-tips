@@ -13,6 +13,9 @@ export interface DraftLike {
   provider: string;
   bestSpecialMarketType?: string | null;
   bestSpecialMarketPick?: string | null;
+  specialDoubleChance?: string | null;
+  specialBtts?: string | null;
+  specialHtFt?: string | null;
 }
 
 export interface AlignmentInput {

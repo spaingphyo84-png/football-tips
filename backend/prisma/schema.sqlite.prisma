@@ -102,6 +102,10 @@ model Prediction {
   // Best special-market recommendation (Double Chance / BTTS / HT-FT).
   bestSpecialMarketType String?
   bestSpecialMarketPick String?
+  // Full special-market set (backward compatible; nullable for existing rows).
+  specialDoubleChance  String?
+  specialBtts          String?
+  specialHtFt          String?
   isFree   Boolean   @default(false)
   // Frozen at publish time: every VIP pick with confidence >= 88.
   isBanker Boolean   @default(false)
