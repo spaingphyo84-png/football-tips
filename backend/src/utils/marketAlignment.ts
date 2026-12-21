@@ -11,6 +11,8 @@ export interface DraftLike {
   recommendedPick: string;
   predictedScore: string;
   provider: string;
+  bestSpecialMarketType?: string | null;
+  bestSpecialMarketPick?: string | null;
 }
 
 export interface AlignmentInput {

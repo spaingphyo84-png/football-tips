@@ -57,6 +57,8 @@ export interface Prediction {
   analysis: string | null;
   predictedScore: string | null;
   recommendedPick: string | null;
+  bestSpecialMarketType?: 'DOUBLE_CHANCE' | 'BTTS' | 'HT_FT' | string | null;
+  bestSpecialMarketPick?: string | null;
   isFree: boolean;
   isVip: boolean;
   isBanker: boolean;
@@ -98,6 +100,8 @@ export interface PredictionTeaser {
   analysis: string | null;
   predictedScore: string | null;
   recommendedPick: string | null;
+  bestSpecialMarketType?: 'DOUBLE_CHANCE' | 'BTTS' | 'HT_FT' | string | null;
+  bestSpecialMarketPick?: string | null;
   isBanker?: boolean;
   isSuperBanker?: boolean;
   isSkipped?: boolean;

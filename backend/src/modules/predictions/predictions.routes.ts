@@ -57,6 +57,27 @@ const TIP_TYPES = [
  * Build an editable preview draft from compact extraction data without a second
  * Groq call. The screenshot extraction already returns a one-sentence analysis.
  */
+function defaultSpecialMarketForMatch(match: {
+  homeTeam: string;
+  awayTeam: string;
+  favoriteSide?: string | null;
+  bodyOddsRaw?: string | null;
+  goalTotalRaw?: string | null;
+  goalTotalSide?: string | null;
+}) {
+  const body = match.bodyOddsRaw ? parseMyanmarOdds(match.bodyOddsRaw) : null;
+  const goal = match.goalTotalRaw ? parseMyanmarOdds(match.goalTotalRaw) : null;
+  const favAway = match.favoriteSide === 'AWAY';
+  if (body && body.goalLine === 0) {
+    return { type: 'DOUBLE_CHANCE', pick: favAway ? '1X (Home or Draw)' : 'X2 (Draw or Away)' };
+  }
+  if (goal) {
+    if (goal.goalLine >= 3 || match.goalTotalSide === 'UNDER') return { type: 'BTTS: No (NG)'.startsWith('BTTS') ? 'BTTS' : 'BTTS', pick: 'BTTS: No (NG)' };
+    if (goal.goalLine <= 2) return { type: 'HT_FT', pick: favAway ? 'HT/FT: X/2' : 'HT/FT: 1/1' };
+  }
+  return { type: 'DOUBLE_CHANCE', pick: favAway ? 'X2 (Draw or Away)' : '1X (Home or Draw)' };
+}
+
 function draftFromExtractedMatch(match: ExtractedMatch) {
   const body = match.bodyOddsRaw ? parseMyanmarOdds(match.bodyOddsRaw) : null;
   const goal = match.goalTotalRaw ? parseMyanmarOdds(match.goalTotalRaw) : null;
@@ -93,6 +114,7 @@ function draftFromExtractedMatch(match: ExtractedMatch) {
     fallbackAnalysis = `Goal ${match.goalTotalRaw} sets the total at ${goal.goalLine} (${side}).`;
   }
 
+  const special = defaultSpecialMarketForMatch(match);
   return {
     tipType,
     tip,
@@ -101,6 +123,8 @@ function draftFromExtractedMatch(match: ExtractedMatch) {
     predictedScore: '1 - 0',
     recommendedPick: tip,
     draftProvider: 'extract',
+    bestSpecialMarketType: special.type,
+    bestSpecialMarketPick: special.pick,
   };
 }
 
@@ -184,6 +208,8 @@ function serializePrediction(prediction: any, canViewFull: boolean) {
     analysis: locked ? null : prediction.analysis,
     predictedScore: locked ? null : prediction.predictedScore,
     recommendedPick: locked ? null : prediction.recommendedPick,
+    bestSpecialMarketType: prediction.bestSpecialMarketType ?? null,
+    bestSpecialMarketPick: locked ? null : (prediction.bestSpecialMarketPick ?? null),
     isFree: prediction.isFree,
     isVip: !prediction.isFree,
     isBanker: prediction.isBanker,
@@ -278,6 +304,8 @@ interface PreparedImportItem {
     analysis: string;
     predictedScore?: string | null;
     recommendedPick?: string | null;
+    bestSpecialMarketType?: string | null;
+    bestSpecialMarketPick?: string | null;
     isFree: boolean;
     bodyOddsRaw?: string | null;
     bodyGoalLine?: number | null;
@@ -341,6 +369,15 @@ function preparePublishItem(raw: any, index: number): PreparedImportItem {
     throw importError(`${label}: Body odds and selection are required for a body handicap tip`);
   }
 
+  const bestSpecialMarketType =
+    typeof raw?.bestSpecialMarketType === 'string' && raw.bestSpecialMarketType.trim()
+      ? raw.bestSpecialMarketType.trim().toUpperCase().replace(/[\s/-]+/g, '_')
+      : null;
+  const bestSpecialMarketPick =
+    typeof raw?.bestSpecialMarketPick === 'string' && raw.bestSpecialMarketPick.trim()
+      ? raw.bestSpecialMarketPick.trim()
+      : null;
+
   return {
     vipEligible,
     match: { league, homeTeam, awayTeam, kickoff },
@@ -351,6 +388,8 @@ function preparePublishItem(raw: any, index: number): PreparedImportItem {
       analysis,
       predictedScore,
       recommendedPick,
+      bestSpecialMarketType,
+      bestSpecialMarketPick,
       isFree,
       ...fields,
       bodySelection,
@@ -490,6 +529,8 @@ async function prepareAutoPublishItems(
           analysis: draft.analysis,
           predictedScore: draft.predictedScore,
           recommendedPick: draft.recommendedPick,
+          bestSpecialMarketType: draft.bestSpecialMarketType ?? null,
+          bestSpecialMarketPick: draft.bestSpecialMarketPick ?? null,
           isFree: false,
           vipEligible: draft.vipEligible,
           bodyOddsRaw: bodyOddsRaw ?? undefined,
@@ -795,10 +836,34 @@ predictionsRouter.get('/', optionalAuth, async (req, res) => {
     .reduce((m, p) => Math.max(m, Number(p.confidence)), 0);
 
   // Promote any legacy held-back/skipped active matches to FREE so they appear immediately.
+  // Also backfill missing special-market picks for existing rows.
   if (env.nodeEnv !== 'test') {
     await promoteSkippedToFree(now).catch(() => {
       /* best-effort */
     });
+    try {
+      const missing = await prisma.prediction.findMany({
+        where: { bestSpecialMarketPick: null },
+        include: { match: true },
+        take: 60,
+      });
+      for (const p of missing) {
+        const special = defaultSpecialMarketForMatch({
+          homeTeam: p.match.homeTeam,
+          awayTeam: p.match.awayTeam,
+          favoriteSide: p.bodySelection ?? undefined,
+          bodyOddsRaw: p.bodyOddsRaw,
+          goalTotalRaw: p.goalTotalRaw,
+          goalTotalSide: p.goalTotalSide,
+        });
+        await prisma.prediction.update({
+          where: { id: p.id },
+          data: { bestSpecialMarketType: special.type, bestSpecialMarketPick: special.pick },
+        });
+      }
+    } catch {
+      /* best-effort */
+    }
   }
 
   // Re-read after promotion when we may have just un-skipped rows.

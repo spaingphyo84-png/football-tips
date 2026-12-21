@@ -11,6 +11,7 @@ import {
 import { normalizeTeamName, teamNameSimilarity } from '../utils/teamMatch';
 import { normalizeMyanmarOddsRaw } from '../utils/myanmarOdds';
 import { footballDayStart, footballDayEnd, bettingCycleLabel } from '../utils/bettingDay';
+import { getMatchFormContext, type TeamFormSummary } from './teamForm';
 
 /**
  * 100% automated daily slate engine.
@@ -279,6 +280,85 @@ export function canonicalMyanmarLine(raw: string | null | undefined, fallback: s
   return normalizeMyanmarOddsRaw(raw) ?? normalizeMyanmarOddsRaw(fallback) ?? '=';
 }
 
+function clamp(n: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, n));
+}
+
+function strengthDiff(form: Awaited<ReturnType<typeof getMatchFormContext>> | null): number {
+  const h = form?.home;
+  const a = form?.away;
+  const rank = (s?: TeamFormSummary | null) => {
+    const m = String(s?.leagueStanding ?? '').match(/#(\d+)/);
+    return m ? Number(m[1]) : 10;
+  };
+  const ppg = (s?: TeamFormSummary | null) => (s && s.played > 0 ? ((s.wins * 3 + s.draws) / s.played) : 1.2);
+  const points = (ppg(h) - ppg(a)) * 1.2;
+  const goalDiff = (((h?.avgScored ?? 1.2) - (h?.avgConceded ?? 1.2)) - ((a?.avgScored ?? 1.1) - (a?.avgConceded ?? 1.2))) * 0.9;
+  const standing = (rank(a) - rank(h)) * 0.06;
+  const formScore = ((((h?.wins ?? 1) * 3 + (h?.draws ?? 1)) - ((a?.wins ?? 1) * 3 + (a?.draws ?? 1))) / Math.max(1, ((h?.played ?? 5) + (a?.played ?? 5)) / 2 * 3)) * 1.2;
+  return points + goalDiff + standing + formScore;
+}
+
+function deriveBodyFromStrength(form: Awaited<ReturnType<typeof getMatchFormContext>> | null): { favoriteSide: 'HOME' | 'AWAY'; bodyLine: string } {
+  const diff = strengthDiff(form);
+  const abs = Math.abs(diff);
+  let goalLine = 0;
+  let mod = 0;
+  if (abs < 0.35) { goalLine = 0; mod = 0; }
+  else if (abs < 0.75) { goalLine = 0; mod = 50; }
+  else if (abs < 1.15) { goalLine = 0; mod = -30; }
+  else if (abs < 1.55) { goalLine = 1; mod = 20; }
+  else if (abs < 1.95) { goalLine = 1; mod = -20; }
+  else { goalLine = 1; mod = -50; }
+  const favoriteSide: 'HOME' | 'AWAY' = diff >= 0 ? 'HOME' : 'AWAY';
+  const bodyLine = goalLine === 0 && mod === 0 ? '=' : `${goalLine}${mod >= 0 ? '+' : ''}${mod}`;
+  return { favoriteSide, bodyLine: canonicalMyanmarLine(bodyLine, '=') };
+}
+
+function deriveTotalFromStrength(form: Awaited<ReturnType<typeof getMatchFormContext>> | null): { totalLine: string; goalTotalSide: 'OVER' | 'UNDER' } {
+  const h = form?.home;
+  const a = form?.away;
+  const avgGoals = (h?.avgScored ?? 1.25) + (a?.avgScored ?? 1.15);
+  const avgConceded = ((h?.avgConceded ?? 1.15) + (a?.avgConceded ?? 1.25)) / 2;
+  const expected = clamp((avgGoals + avgConceded) / 2 + 0.15, 1.6, 3.8);
+  let goalLine = 2;
+  let mod = 50;
+  if (expected < 2.05) { goalLine = 1; mod = 80; }
+  else if (expected < 2.35) { goalLine = 2; mod = 20; }
+  else if (expected < 2.7) { goalLine = 2; mod = 50; }
+  else if (expected < 3.05) { goalLine = 2; mod = -30; }
+  else if (expected < 3.35) { goalLine = 3; mod = 20; }
+  else { goalLine = 3; mod = -40; }
+
+  const defenseStrong = (h?.avgConceded ?? 1.2) <= 1.0 && (a?.avgConceded ?? 1.2) <= 1.0;
+  const attackStrong = (h?.avgScored ?? 1.2) >= 1.6 && (a?.avgScored ?? 1.1) >= 1.4;
+  let goalTotalSide: 'OVER' | 'UNDER' = expected >= 2.7 ? 'OVER' : 'UNDER';
+  if (goalLine >= 3) goalTotalSide = 'UNDER';
+  if (defenseStrong && !attackStrong) goalTotalSide = 'UNDER';
+  if (attackStrong && expected >= 2.45 && goalLine <= 2) goalTotalSide = 'OVER';
+
+  const totalLine = canonicalMyanmarLine(`${goalLine}${mod >= 0 ? '+' : ''}${mod}`, goalLine >= 3 ? '3-40' : '2+50');
+  return { totalLine, goalTotalSide };
+}
+
+export async function deriveLinesFromStrength(homeTeam: string, awayTeam: string): Promise<{
+  favoriteSide: 'HOME' | 'AWAY';
+  bodyLine: string;
+  totalLine: string;
+  goalTotalSide: 'OVER' | 'UNDER';
+}> {
+  const form = await getMatchFormContext(homeTeam, awayTeam).catch(() => null);
+  const safeForm = form ?? { home: undefined, away: undefined, source: 'unavailable' as const };
+  const body = deriveBodyFromStrength(safeForm as any);
+  const total = deriveTotalFromStrength(safeForm as any);
+  return {
+    favoriteSide: body.favoriteSide,
+    bodyLine: body.bodyLine,
+    totalLine: total.totalLine,
+    goalTotalSide: total.goalTotalSide,
+  };
+}
+
 export interface ConsensusSelect {
   home: number;
   draw: number;
@@ -378,13 +458,7 @@ function slateFromEspnEvent(event: EspnEvent): SlateFixture | null {
 }
 
 function espnEventMatchesFixture(event: EspnEvent, fixture: SlateFixture): boolean {
-  const homeMatch =
-    normalizeTeamName(event.homeTeam) === normalizeTeamName(fixture.homeTeam) ||
-    event.homeTeam.toLowerCase() === fixture.homeTeam.toLowerCase();
-  const awayMatch =
-    normalizeTeamName(event.awayTeam) === normalizeTeamName(fixture.awayTeam) ||
-    event.awayTeam.toLowerCase() === fixture.awayTeam.toLowerCase();
-  return homeMatch && awayMatch;
+  return sameFixture(event.homeTeam, event.awayTeam, event.kickoff ?? fixture.kickoff, fixture.homeTeam, fixture.awayTeam, fixture.kickoff);
 }
 
 export async function fetchSlateFixtures(_now: Date): Promise<SlateFetchResult> {
@@ -716,24 +790,28 @@ export async function runAutoSlate(
             const conversion = convertConsensusToMyanmar(consensus);
 
             // A missing/partial market signal must NEVER drop a real fixture:
-            // fall back to neutral Myanmar lines and let AI + team form decide.
-            const bodyLine = canonicalMyanmarLine(conversion.body?.bodyLine, '=');
-            const totalLine = canonicalMyanmarLine(conversion.total?.totalLine, '2+50');
+            // derive realistic Myanmar lines from team strength/standings (and AI analysis downstream).
+            const derived = (!conversion.body || !conversion.total)
+              ? await deriveLinesFromStrength(fixture.homeTeam, fixture.awayTeam)
+              : null;
+            const bodyLine = canonicalMyanmarLine(conversion.body?.bodyLine ?? derived?.bodyLine, derived?.bodyLine ?? '=');
+            const totalLine = canonicalMyanmarLine(conversion.total?.totalLine ?? derived?.totalLine, derived?.totalLine ?? '2+50');
             const goalTotalSide: 'OVER' | 'UNDER' =
               conversion.total?.modifierPct != null
                 ? conversion.total.modifierPct >= 0
                   ? 'OVER'
                   : 'UNDER'
-                : 'OVER';
+                : derived?.goalTotalSide ?? 'OVER';
+            const favoriteSide = conversion.favoriteSide ?? derived?.favoriteSide ?? '';
 
             const item: PreparedSlateItem = {
               league: fixture.league,
               homeTeam: fixture.homeTeam,
               awayTeam: fixture.awayTeam,
               kickoff: kickoffIso(fixture.kickoff),
-              favoriteSide: conversion.favoriteSide ?? '',
+              favoriteSide,
               bodyOddsRaw: bodyLine,
-              bodySelection: conversion.body ? conversion.favoriteSide ?? undefined : undefined,
+              bodySelection: (conversion.body ? conversion.favoriteSide : derived?.favoriteSide) ?? undefined,
               goalTotalRaw: totalLine,
               goalTotalSide,
               marketConsensus: consensus ?? null,

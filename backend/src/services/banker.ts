@@ -58,12 +58,14 @@ export function planConfidenceTiers(candidates: TierCandidate[]): TierAssignment
   if (!ranked.length) return [];
 
   const eligible = ranked.filter((candidate) => candidate.vipEligible !== false);
-  const desiredVip = eligible.length >= 4 ? 3 : 2;
-  // VIP is ultra-selective: top 2-3 high-conviction picks (max 3).
-  const vipCount = eligible.length <= 1 ? eligible.length : Math.min(desiredVip, eligible.length);
+  const desiredVip = ranked.length >= 4 ? 3 : 2;
+  // Guarantee VIP inventory for active slates: pick top 2-3 highest-conviction matches.
+  // Prefer consensus-eligible picks, but fall back to top-ranked when eligibility is missing.
+  const vipPool = eligible.length >= Math.min(desiredVip, ranked.length) ? eligible : ranked;
+  const vipCount = ranked.length <= 1 ? ranked.length : Math.min(desiredVip, vipPool.length);
   // Always keep at least 1 free pick when there is more than 1 match.
   const safeVipCount = ranked.length > 1 ? Math.min(vipCount, ranked.length - 1) : vipCount;
-  const vip = eligible.slice(0, safeVipCount);
+  const vip = vipPool.slice(0, safeVipCount);
   const vipIds = new Set(vip.map((candidate) => candidate.id));
   const free = ranked.filter((candidate) => !vipIds.has(candidate.id));
 
@@ -75,15 +77,11 @@ export function planConfidenceTiers(candidates: TierCandidate[]): TierAssignment
       VIP_CONFIDENCE_MIN,
       VIP_CONFIDENCE_MAX
     );
+    // Guarantee VIP picks are high-conviction and carry the BANKER badge.
+    const confidence = Math.max(BANKER_CONFIDENCE_MIN, spread);
     assignments.push({
       id: candidate.id,
-      // Never demote an already-Banker-confidence VIP below 88 just because it
-      // shares a batch with even stronger picks. The badge is based on the
-      // final stored value, so this keeps every eligible pick banked.
-      confidence:
-        candidate.confidence >= BANKER_CONFIDENCE_MIN
-          ? Math.max(BANKER_CONFIDENCE_MIN, spread)
-          : spread,
+      confidence,
       isFree: false,
     });
   });

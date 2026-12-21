@@ -33,6 +33,8 @@ export interface AiDraft extends AlignedDraft {
   marketConsensus: MarketConsensus | null;
 }
 
+export type BestSpecialMarketType = 'DOUBLE_CHANCE' | 'BTTS' | 'HT_FT';
+
 const PREDICTION_MAX_TOKENS = 4096;
 
 const TIP_TYPES = [
@@ -82,6 +84,10 @@ FORM + ODDS VALUE FILTER:
 
 TRAP PENALTY: suspicious trap lines score BELOW 70 unless handicap direction, line, modifier and form all align. Never inflate confidence.
 
+BEST SPECIAL MARKET (must always include one highest-probability pick):
+- Choose exactly ONE best option among: Double Chance (1X / X2 / 12), BTTS (Yes/GG or No/NG), or HT/FT (1/1, X/1, X/2, 2/2, X/X, etc.).
+- Pick the safest/highest-probability option consistent with consensus + form + expected score.
+
 Return ONLY a JSON object with keys:
   "tipType" one of ${TIP_TYPES.join(', ')}
   "tip" short English pick label naming the real side/market (e.g. "Under 3.0", "Over 2.5", "Team A =0 (level)")
@@ -89,6 +95,8 @@ Return ONLY a JSON object with keys:
   "predictedScore" most likely final score as "H - A"
   "confidence" integer. MUST be 65-74 for normal picks, or 85-92 ONLY when international odds, team form and 555Mix line all agree on the exact same side. NEVER use 75-84. NEVER exceed 92.
   "analysis" CONCISE Burmese summary, MAX 2 sentences and MAX 250 characters total. Mention key form/goal-average reason and the odds/value reason.
+  "bestSpecialMarketType" one of DOUBLE_CHANCE, BTTS, HT_FT
+  "bestSpecialMarketPick" short clear pick label (e.g. "1X (Home or Draw)", "BTTS: Yes (GG)", "HT/FT: 1/1")
 Return valid JSON only. No markdown fences. Never write long analysis.`;
 
 function buildUserPrompt(
@@ -154,11 +162,78 @@ function trimAnalysis(value: unknown, fallback: string): string {
   return out || fallback;
 }
 
+const BEST_SPECIAL_MARKET_TYPES = ['DOUBLE_CHANCE', 'BTTS', 'HT_FT'] as const;
+
+function normalizeSpecialMarketType(value: unknown): 'DOUBLE_CHANCE' | 'BTTS' | 'HT_FT' | null {
+  const raw = typeof value === 'string' ? value.trim().toUpperCase().replace(/[\s/-]+/g, '_') : '';
+  if (!raw) return null;
+  if (raw === 'DOUBLE_CHANCE' || raw === 'DC' || raw === 'DOUBLECHANCE') return 'DOUBLE_CHANCE';
+  if (raw === 'BTTS' || raw === 'BOTH_TEAMS_TO_SCORE' || raw === 'GG_NG') return 'BTTS';
+  if (raw === 'HT_FT' || raw === 'HTFT' || raw === 'HALF_TIME_FULL_TIME') return 'HT_FT';
+  return BEST_SPECIAL_MARKET_TYPES.includes(raw as any) ? (raw as any) : null;
+}
+
+function defaultSpecialMarket(
+  input: AiDraftInput,
+  body: NormalizedMyanmarOdds | null,
+  goal: NormalizedMyanmarOdds | null,
+  selectedSide: 'HOME' | 'AWAY' | 'OVER' | 'UNDER' | 'DRAW' | null
+): { type: 'DOUBLE_CHANCE' | 'BTTS' | 'HT_FT'; pick: string } {
+  const home = input.homeTeam;
+  const away = input.awayTeam;
+  const favSide = input.favoriteSide === 'AWAY' ? 'AWAY' : 'HOME';
+  const underdogIsSafe = body ? body.goalLine === 0 : false;
+  const expectedGoals = (goal?.goalLine ?? 2) + (goal?.modifierPct ?? 0) / 100;
+
+  // Prefer Double Chance when a side is favored or handicap is level/small.
+  if (selectedSide === 'HOME' || (selectedSide !== 'AWAY' && favSide === 'HOME')) {
+    if (underdogIsSafe) return { type: 'DOUBLE_CHANCE', pick: 'X2 (Draw or Away)' };
+    return { type: 'DOUBLE_CHANCE', pick: '1X (Home or Draw)' };
+  }
+  if (selectedSide === 'AWAY') {
+    if (underdogIsSafe) return { type: 'DOUBLE_CHANCE', pick: '1X (Home or Draw)' };
+    return { type: 'DOUBLE_CHANCE', pick: 'X2 (Draw or Away)' };
+  }
+
+  // Goal markets: use BTTS when totals suggest open game, else HT/FT safety.
+  if (expectedGoals >= 2.4) {
+    return { type: 'BTTS', pick: 'BTTS: Yes (GG)' };
+  }
+  if (expectedGoals <= 2.0) {
+    return { type: 'BTTS', pick: 'BTTS: No (NG)' };
+  }
+  return { type: 'HT_FT', pick: favSide === 'AWAY' ? 'HT/FT: X/2' : 'HT/FT: 1/1' };
+}
+
+function normalizeSpecialMarketPick(type: 'DOUBLE_CHANCE' | 'BTTS' | 'HT_FT', value: unknown, fallback: string): string {
+  const raw = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+  const text = raw || fallback;
+  if (type === 'DOUBLE_CHANCE') {
+    const m = text.toUpperCase();
+    if (/\b1\s*X\b/.test(m) || m.includes('HOME OR DRAW')) return '1X (Home or Draw)';
+    if (/\bX\s*2\b/.test(m) || m.includes('DRAW OR AWAY')) return 'X2 (Draw or Away)';
+    if (/\b12\b/.test(m) || m.includes('HOME OR AWAY')) return '12 (Home or Away)';
+    return fallback;
+  }
+  if (type === 'BTTS') {
+    const m = text.toUpperCase();
+    if (/\bYES\b/.test(m) || /\bGG\b/.test(m)) return 'BTTS: Yes (GG)';
+    if (/\bNO\b/.test(m) || /\bNG\b/.test(m)) return 'BTTS: No (NG)';
+    return fallback;
+  }
+  // HT_FT
+  const m = text.toUpperCase().replace(/\s+/g, '');
+  const match = m.match(/([12X])\/([12X])/);
+  if (match) return `HT/FT: ${match[1]}/${match[2]}`;
+  return fallback;
+}
+
 function normalizeDraft(
   raw: any,
   provider: string,
   body: NormalizedMyanmarOdds | null,
-  goal: NormalizedMyanmarOdds | null
+  goal: NormalizedMyanmarOdds | null,
+  input?: AiDraftInput
 ): DraftLike {
   let tipType = TIP_TYPES.includes(raw?.tipType) ? raw.tipType : 'HOME_WIN';
   let tip = typeof raw?.tip === 'string' && raw.tip.trim() ? raw.tip.trim() : 'Home win';
@@ -177,6 +252,29 @@ function normalizeDraft(
     confidence = 74;
   }
 
+  const selectedSide =
+    tipType === 'OVER' || tipType === 'UNDER'
+      ? (tipType as 'OVER' | 'UNDER')
+      : input?.bodySelection === 'HOME' || input?.bodySelection === 'AWAY'
+        ? input.bodySelection
+        : input?.favoriteSide === 'HOME' || input?.favoriteSide === 'AWAY'
+          ? input.favoriteSide
+          : tipType === 'AWAY_WIN'
+            ? 'AWAY'
+            : tipType === 'HOME_WIN'
+              ? 'HOME'
+              : tipType === 'DRAW'
+                ? 'DRAW'
+                : null;
+  const fallbackSpecial = defaultSpecialMarket(
+    input ?? { league: '', homeTeam: 'Home', awayTeam: 'Away' },
+    body,
+    goal,
+    selectedSide
+  );
+  const specialType = normalizeSpecialMarketType(raw?.bestSpecialMarketType) ?? fallbackSpecial.type;
+  const specialPick = normalizeSpecialMarketPick(specialType, raw?.bestSpecialMarketPick, fallbackSpecial.pick);
+
   return {
     tipType,
     tip,
@@ -191,6 +289,8 @@ function normalizeDraft(
         ? raw.recommendedPick.trim()
         : tip,
     provider,
+    bestSpecialMarketType: specialType,
+    bestSpecialMarketPick: specialPick,
   };
 }
 
@@ -306,6 +406,20 @@ function buildFallbackDraft(
     ? `${lineText} အပေါ် မူတည်၍ ${favAway ? input.awayTeam : input.homeTeam} ဘက်မှ ဦးစားပေးထားသော်လည်း တန်ဖိုးအနေဖြင့် ${recommendedPick.replace(' ရွေးပါ', '')} ကို ဦးစားပေးပါသည်။`.slice(0, 250)
     : `${input.homeTeam} vs ${input.awayTeam} ပွဲအတွက် ${lineText} ကို အခြေခံ၍ သတိထားရွေးချယ်သင့်သော ဈေးကွက်ဖြစ်ပါသည်။`.slice(0, 250);
 
+  const selectedSide =
+    tipType === 'OVER' || tipType === 'UNDER'
+      ? (tipType as 'OVER' | 'UNDER')
+      : input.bodySelection === 'HOME' || input.bodySelection === 'AWAY'
+        ? input.bodySelection
+        : input.favoriteSide === 'HOME' || input.favoriteSide === 'AWAY'
+          ? input.favoriteSide
+          : tipType === 'AWAY_WIN'
+            ? 'AWAY'
+            : tipType === 'HOME_WIN'
+              ? 'HOME'
+              : null;
+  const special = defaultSpecialMarket(input, body, goal, selectedSide);
+
   return {
     tipType,
     tip,
@@ -314,6 +428,8 @@ function buildFallbackDraft(
     predictedScore: '1 - 1',
     recommendedPick,
     provider: 'fallback',
+    bestSpecialMarketType: special.type,
+    bestSpecialMarketPick: special.pick,
   };
 }
 
@@ -337,12 +453,12 @@ async function groqDraft(
 
   try {
     const raw = await groqChatCompletion({ ...payload, responseFormat: { type: 'json_object' } });
-    return normalizeDraft(raw, 'groq', body, goal);
+    return normalizeDraft(raw, 'groq', body, goal, input);
   } catch (err) {
     console.warn('[aiPrediction] groq JSON draft failed, retrying once:', (err as Error).message);
     try {
       const raw = await groqChatCompletion(payload);
-      return normalizeDraft(raw, 'groq', body, goal);
+      return normalizeDraft(raw, 'groq', body, goal, input);
     } catch (retryErr) {
       console.warn('[aiPrediction] groq draft retry failed, using fallback:', (retryErr as Error).message);
       return buildFallbackDraft(input, body, goal);
@@ -364,7 +480,7 @@ async function openAiDraft(
     system: SYSTEM_PROMPT,
     user: buildUserPrompt(input, body, goal),
   });
-  return normalizeDraft(raw, 'openai', body, goal);
+  return normalizeDraft(raw, 'openai', body, goal, input);
 }
 
 async function anthropicDraft(
@@ -401,7 +517,7 @@ async function anthropicDraft(
     throw new Error(`Anthropic request failed (${response.status}): ${String(detail)}`);
   }
   const content = data?.content?.[0]?.text ?? '{}';
-  return normalizeDraft(parseJsonContent(content), 'anthropic', body, goal);
+  return normalizeDraft(parseJsonContent(content), 'anthropic', body, goal, input);
 }
 
 /**

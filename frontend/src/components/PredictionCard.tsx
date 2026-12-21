@@ -107,6 +107,26 @@ export function PredictionCard({
         {hasResult && <ResultBadge status={prediction.resultStatus} />}
       </div>
 
+      {('bestSpecialMarketPick' in prediction || 'bestSpecialMarketType' in prediction) && (
+        <div className="relative overflow-hidden rounded-xl border border-cyan-200/70 bg-cyan-50/70 px-3 py-2 dark:border-cyan-900/50 dark:bg-cyan-950/20">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-cyan-700 dark:text-cyan-300">
+            Best Special Market
+          </p>
+          {locked ? (
+            <>
+              <p className="mt-1 select-none text-sm font-semibold text-slate-600 blur-sm filter dark:text-slate-300">
+                1X (Home or Draw)
+              </p>
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 top-6 bg-gradient-to-t from-cyan-50/80 to-transparent dark:from-cyan-950/30" />
+            </>
+          ) : (
+            <p className="mt-1 text-sm font-semibold text-slate-800 dark:text-slate-100">
+              {('bestSpecialMarketPick' in prediction && prediction.bestSpecialMarketPick) || '—'}
+            </p>
+          )}
+        </div>
+      )}
+
       <div>
         <div className="flex items-center justify-between text-sm">
           <span className="font-medium text-slate-600 dark:text-slate-300">
