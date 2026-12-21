@@ -802,7 +802,7 @@ export async function runAutoSlate(
     const rankedForGroq = [...incoming]
       .map((fixture, idx) => ({ fixture, idx, score: scoreHeadline(fixture) + (fixture.consensus ? 0.5 : 0) }))
       .sort((a, b) => b.score - a.score || a.idx - b.idx)
-      .slice(0, 12)
+      .slice(0, 15)
       .map((x) => x.idx);
     const groqSet = new Set(rankedForGroq);
 

@@ -563,7 +563,7 @@ async function prepareAutoPublishItems(
   options: { groqLimit?: number } = {}
 ): Promise<PreparedImportItem[]> {
   const prepared: PreparedImportItem[] = [];
-  const groqLimit = options.groqLimit ?? (allowMissingOdds ? 12 : rawItems.length);
+  const groqLimit = options.groqLimit ?? (allowMissingOdds ? 15 : rawItems.length);
 
   // Rank so top headline matches use Groq; rest use deterministic fast path.
   const ranked = rawItems
@@ -621,7 +621,8 @@ async function prepareAutoPublishItems(
     const goalTotalSide = raw?.goalTotalSide === 'UNDER' ? 'UNDER' : 'OVER';
 
     const useGroq = typeof (raw as any)?.useGroq === 'boolean' ? Boolean((raw as any).useGroq) : groqOriginalIndexes.has(index);
-    const draft = useGroq
+    let usedGroq = false;
+    let draft = useGroq
       ? await generateDraftWithBackoff({
           league,
           homeTeam,
@@ -634,7 +635,11 @@ async function prepareAutoPublishItems(
           goalTotalSide: goalTotalRaw ? goalTotalSide : undefined,
           marketConsensus: consensusOverride(raw?.marketConsensus),
         })
-      : await generatePredictionDraft({
+      : null;
+    if (draft) usedGroq = true;
+    if (!draft) {
+      // Deterministic fast path (or Groq fallback) so fixtures still publish.
+      draft = await generatePredictionDraft({
           league,
           homeTeam,
           awayTeam,
@@ -647,6 +652,7 @@ async function prepareAutoPublishItems(
           marketConsensus: consensusOverride(raw?.marketConsensus),
           providerOverride: 'fallback',
         } as any);
+    }
 
     if (!draft) continue; // gracefully skip a fixture the AI could not draft.
 
@@ -685,7 +691,8 @@ async function prepareAutoPublishItems(
           specialBtts: (draft as any).specialBtts ?? null,
           specialHtFt: (draft as any).specialHtFt ?? null,
           isFree: false,
-          vipEligible: draft.vipEligible,
+          // VIP picks must come from Groq-analyzed headline fixtures.
+          vipEligible: usedGroq ? draft.vipEligible : false,
           bodyOddsRaw: bodyOddsRaw ?? undefined,
           bodySelection: bodyOddsRaw ? alignedSelection : undefined,
           goalTotalRaw: goalTotalRaw ?? undefined,

@@ -1,6 +1,6 @@
 import { env } from '../config/env';
 import { groqChatCompletion } from '../utils/groq';
-import { parseMyanmarOdds, NormalizedMyanmarOdds } from '../utils/myanmarOdds';
+import { cleanMyanmarOddsRaw, parseMyanmarOdds, NormalizedMyanmarOdds } from '../utils/myanmarOdds';
 import { formatMatchFormContext, getMatchFormContext } from './teamForm';
 import {
   formatConsensusForPrompt,
@@ -253,6 +253,98 @@ function pickForBest(markets: SpecialMarkets): string {
   return markets.doubleChance;
 }
 
+function handicapCovers(params: {
+  favoredIsHome: boolean;
+  homeGoals: number;
+  awayGoals: number;
+  goalLine: number;
+  modifierPct: number;
+}): 'FAVORITE' | 'UNDERDOG' | 'PUSH' {
+  const favG = params.favoredIsHome ? params.homeGoals : params.awayGoals;
+  const dogG = params.favoredIsHome ? params.awayGoals : params.homeGoals;
+  const d = favG - params.goalLine - dogG;
+  if (d > 0) return 'FAVORITE';
+  if (d < 0) return 'UNDERDOG';
+  // exact line: minus modifier favors underdog, plus favors favorite
+  if (params.modifierPct < 0) return 'UNDERDOG';
+  if (params.modifierPct > 0) return 'FAVORITE';
+  return 'PUSH';
+}
+
+export function reconcileTipWithScore<T extends {
+  tipType?: string;
+  tip?: string;
+  recommendedPick?: string | null;
+  predictedScore?: string | null;
+  bodyOddsRaw?: string | null;
+  favoriteSide?: string | null;
+  bodySelection?: string | null;
+  homeTeam: string;
+  awayTeam: string;
+  analysis?: string;
+}>(draft: T): T {
+  if (draft.tipType !== 'ASIAN_HANDICAP') return draft;
+  const body = draft.bodyOddsRaw ? parseMyanmarOdds(draft.bodyOddsRaw) : null;
+  const score = parseScore(draft.predictedScore);
+  if (!body || !score) return draft;
+
+  const favoredIsHome = draft.favoriteSide === 'AWAY' ? false : true;
+  const cover = handicapCovers({
+    favoredIsHome,
+    homeGoals: score.home,
+    awayGoals: score.away,
+    goalLine: body.goalLine,
+    modifierPct: body.modifierPct,
+  });
+
+  const favTeam = favoredIsHome ? draft.homeTeam : draft.awayTeam;
+  const dogTeam = favoredIsHome ? draft.awayTeam : draft.homeTeam;
+  const line = cleanMyanmarOddsRaw(draft.bodyOddsRaw) || draft.bodyOddsRaw || '';
+
+  // Determine which team the current tip is backing.
+  const tipText = String(draft.tip ?? '');
+  const pickText = String(draft.recommendedPick ?? '');
+  const mentionsHome = tipText.toLowerCase().includes(draft.homeTeam.toLowerCase()) || pickText.includes(draft.homeTeam);
+  const mentionsAway = tipText.toLowerCase().includes(draft.awayTeam.toLowerCase()) || pickText.includes(draft.awayTeam);
+  let backed: 'HOME' | 'AWAY' | null = draft.bodySelection === 'HOME' || draft.bodySelection === 'AWAY' ? draft.bodySelection : null;
+  if (!backed) {
+    if (mentionsHome && !mentionsAway) backed = 'HOME';
+    else if (mentionsAway && !mentionsHome) backed = 'AWAY';
+    else backed = favoredIsHome ? 'HOME' : 'AWAY';
+  }
+
+  const backedIsFavorite = (backed === 'HOME') === favoredIsHome;
+  // Only flip on CLEAR contradictions (full win/loss). Exact-line juice outcomes are ambiguous.
+  const favG = favoredIsHome ? score.home : score.away;
+  const dogG = favoredIsHome ? score.away : score.home;
+  const diff = favG - body.goalLine - dogG;
+  if (diff === 0) return draft; // exact line: don't flip
+
+  const backedCovers = backedIsFavorite ? diff > 0 : diff < 0;
+  if (backedCovers) return draft;
+
+  // Flip to the side that the score actually supports.
+  const shouldBackFavorite = diff > 0;
+  const newBackedIsFavorite = shouldBackFavorite;
+  const newTeam = newBackedIsFavorite ? favTeam : dogTeam;
+  const newBacked: 'HOME' | 'AWAY' = (newBackedIsFavorite === favoredIsHome) ? (favoredIsHome ? 'HOME' : 'AWAY') : (favoredIsHome ? 'AWAY' : 'HOME');
+  const newTip = newBackedIsFavorite ? `${newTeam} ${line}` : `${newTeam} ${line} (underdog)`;
+  const sideMm = newBacked === 'HOME' ? 'အိမ်ရှင်' : 'အဝေး';
+  const newPick = newBackedIsFavorite
+    ? `${sideMm} ${newTeam} ${line} ရွေးပါ`
+    : `${sideMm} ${newTeam} ${line} (underdog) ရွေးပါ`;
+  const winnerText = score.home > score.away ? `${draft.homeTeam} ဘက်သာ` : score.away > score.home ? `${draft.awayTeam} ဘက်သာ` : 'သရေမျှနိုင်ခြေ';
+  const newAnalysis = `${draft.homeTeam} vs ${draft.awayTeam}: ခန့်မှန်းရလဒ် ${draft.predictedScore} (${winnerText}) နှင့် Myanmar line ${line} ကိုတိုက်စစ်ရာ ${newPick.replace(' ရွေးပါ', '')} ဘက်က ကိုက်ညီမှုရှိသည်။`;
+
+  return {
+    ...draft,
+    tip: newTip,
+    recommendedPick: newPick,
+    bodySelection: newBacked,
+    analysis: trimAnalysis(newAnalysis, newAnalysis),
+  };
+}
+
 function parseScore(score: string | null | undefined): { home: number; away: number } | null {
   const m = String(score ?? '').trim().match(/(\d+)\s*[-:]\s*(\d+)/);
   if (!m) return null;
@@ -363,7 +455,7 @@ function normalizeDraft(
   });
   const specialPick = pickForBest(reconciled);
 
-  return {
+  const base = {
     tipType,
     tip,
     confidence,
@@ -382,7 +474,20 @@ function normalizeDraft(
     specialDoubleChance: reconciled.doubleChance,
     specialBtts: reconciled.btts,
     specialHtFt: reconciled.htFt,
-  };
+  } as DraftLike;
+
+  if (input) {
+    const fixed = reconcileTipWithScore({
+      ...base,
+      homeTeam: input.homeTeam,
+      awayTeam: input.awayTeam,
+      bodyOddsRaw: input.bodyOddsRaw ?? null,
+      favoriteSide: input.favoriteSide ?? null,
+      bodySelection: input.bodySelection ?? null,
+    });
+    return { ...base, ...fixed } as DraftLike;
+  }
+  return base;
 }
 
 function parseJsonContent(content: string): any {
@@ -453,41 +558,6 @@ function buildDeterministicDraft(
   body: NormalizedMyanmarOdds | null,
   goal: NormalizedMyanmarOdds | null
 ): DraftLike {
-  const favHome = input.favoriteSide === 'HOME';
-  const favAway = input.favoriteSide === 'AWAY';
-  const pickAwayUnderdog = body && favHome;
-  const pickHomeUnderdog = body && favAway;
-  const pickGoal = !body && !!goal;
-  const side = input.goalTotalSide === 'UNDER' ? 'UNDER' : 'OVER';
-
-  let tipType = 'HOME_WIN';
-  let tip = `${input.homeTeam} win`;
-  let recommendedPick = `${input.homeTeam} ကို ရွေးချယ်ပါ`;
-  let confidence = 58;
-
-  if (pickAwayUnderdog) {
-    tipType = 'ASIAN_HANDICAP';
-    tip = `${input.awayTeam} ${input.bodyOddsRaw} (underdog)`;
-    recommendedPick = `အဝေး ${input.awayTeam} ${input.bodyOddsRaw} (underdog) ရွေးပါ`;
-    confidence = 69;
-  } else if (pickHomeUnderdog) {
-    tipType = 'ASIAN_HANDICAP';
-    tip = `${input.homeTeam} ${input.bodyOddsRaw} (underdog)`;
-    recommendedPick = `အိမ်ရှင် ${input.homeTeam} ${input.bodyOddsRaw} (underdog) ရွေးပါ`;
-    confidence = 69;
-  } else if (body) {
-    tipType = 'ASIAN_HANDICAP';
-    const favTeam = favAway ? input.awayTeam : input.homeTeam;
-    tip = `${favTeam} ${input.bodyOddsRaw}`;
-    recommendedPick = `${favAway ? 'အဝေး' : 'အိမ်ရှင်'} ${favTeam} ${input.bodyOddsRaw} ရွေးပါ`;
-    confidence = 72;
-  } else if (pickGoal) {
-    tipType = side;
-    tip = `${side === 'OVER' ? 'Over' : 'Under'} ${goal?.goalLine ?? ''}`.trim();
-    recommendedPick = side === 'OVER' ? `ဂိုးပေါ် Over ${goal?.goalLine ?? ''} ရွေးပါ` : `ဂိုးအောက် Under ${goal?.goalLine ?? ''} ရွေးပါ`;
-    confidence = 68;
-  }
-
   const consensus: any = (input as any).consensus ?? (input as any).marketConsensus;
   const homeForm = consensus?.form?.home;
   const awayForm = consensus?.form?.away;
@@ -523,28 +593,81 @@ function buildDeterministicDraft(
       if (homeGoals >= awayGoals && homeGoals > 0) homeGoals -= 1; else if (awayGoals > 0) awayGoals -= 1;
     }
   }
-  if (tipType === 'BTTS_YES' && (homeGoals === 0 || awayGoals === 0)) { if (homeGoals === 0) homeGoals = 1; else awayGoals = 1; }
-  if (tipType === 'BTTS_NO' && homeGoals > 0 && awayGoals > 0) { if (homeGoals >= awayGoals) awayGoals = 0; else homeGoals = 0; }
-  const selectedSide =
-    tipType === 'OVER' || tipType === 'UNDER'
-      ? (tipType as 'OVER' | 'UNDER')
-      : input.bodySelection === 'HOME' || input.bodySelection === 'AWAY'
-        ? input.bodySelection
-        : input.favoriteSide === 'HOME' || input.favoriteSide === 'AWAY'
-          ? input.favoriteSide
-          : tipType === 'AWAY_WIN'
-            ? 'AWAY'
-            : tipType === 'HOME_WIN'
-              ? 'HOME'
-              : null;
-  if (selectedSide === 'HOME' && homeGoals <= awayGoals) homeGoals = awayGoals + 1;
-  if (selectedSide === 'AWAY' && awayGoals <= homeGoals) awayGoals = homeGoals + 1;
+
+  let tipType = 'HOME_WIN';
+  let tip = `${input.homeTeam} win`;
+  let recommendedPick = `${input.homeTeam} ကို ရွေးချယ်ပါ`;
+  let confidence = 68;
+  let selectedSide: 'HOME' | 'AWAY' | 'OVER' | 'UNDER' | null = homeGoals >= awayGoals ? 'HOME' : 'AWAY';
+
+  if (body) {
+    tipType = 'ASIAN_HANDICAP';
+    const favoredIsHome = input.favoriteSide === 'AWAY' ? false : (input.favoriteSide === 'HOME' ? true : diff >= 0);
+    const favTeam = favoredIsHome ? input.homeTeam : input.awayTeam;
+    const dogTeam = favoredIsHome ? input.awayTeam : input.homeTeam;
+    const line = body.goalLine;
+    const mod = body.modifierPct;
+    const supportsFavorite = (hg: number, ag: number) => {
+      const favG = favoredIsHome ? hg : ag;
+      const dogG = favoredIsHome ? ag : hg;
+      const d = favG - line - dogG;
+      if (d > 0) return true;
+      if (d < 0) return false;
+      return mod >= 0; // exact line: minus-modifier hurts favorite
+    };
+    const supportsUnderdog = (hg: number, ag: number) => {
+      const favG = favoredIsHome ? hg : ag;
+      const dogG = favoredIsHome ? ag : hg;
+      const d = favG - line - dogG;
+      if (d < 0) return true;
+      if (d > 0) return false;
+      return mod < 0; // exact line: minus-modifier helps underdog
+    };
+
+    let pickUnderdog = supportsUnderdog(homeGoals, awayGoals) && !supportsFavorite(homeGoals, awayGoals);
+    // if neither clearly supported (level line), prefer stronger side by diff
+    if (!supportsFavorite(homeGoals, awayGoals) && !supportsUnderdog(homeGoals, awayGoals)) {
+      pickUnderdog = favoredIsHome ? (diff < -0.2) : (diff > 0.2);
+    }
+
+    if (pickUnderdog) {
+      // nudge score minimally so underdog covers
+      for (let i = 0; i < 3 && !supportsUnderdog(homeGoals, awayGoals); i++) {
+        if (favoredIsHome) { if (homeGoals > 0) homeGoals -= 1; else awayGoals += 1; }
+        else { if (awayGoals > 0) awayGoals -= 1; else homeGoals += 1; }
+      }
+      tip = `${dogTeam} ${input.bodyOddsRaw} (underdog)`;
+      recommendedPick = `${favoredIsHome ? 'အဝေး' : 'အိမ်ရှင်'} ${dogTeam} ${input.bodyOddsRaw} (underdog) ရွေးပါ`;
+      selectedSide = favoredIsHome ? 'AWAY' : 'HOME';
+      confidence = 69;
+    } else {
+      for (let i = 0; i < 3 && !supportsFavorite(homeGoals, awayGoals); i++) {
+        if (favoredIsHome) homeGoals += 1; else awayGoals += 1;
+      }
+      tip = `${favTeam} ${input.bodyOddsRaw}`;
+      recommendedPick = `${favoredIsHome ? 'အိမ်ရှင်' : 'အဝေး'} ${favTeam} ${input.bodyOddsRaw} ရွေးပါ`;
+      selectedSide = favoredIsHome ? 'HOME' : 'AWAY';
+      confidence = 72;
+    }
+  } else if (goal) {
+    const sidePick = input.goalTotalSide === 'UNDER' ? 'UNDER' : 'OVER';
+    tipType = sidePick;
+    tip = `${sidePick === 'OVER' ? 'Over' : 'Under'} ${goal.goalLine}`.trim();
+    recommendedPick = sidePick === 'OVER' ? `ဂိုးပေါ် Over ${goal.goalLine} ရွေးပါ` : `ဂိုးအောက် Under ${goal.goalLine} ရွေးပါ`;
+    selectedSide = sidePick;
+    confidence = 68;
+  } else {
+    if (homeGoals > awayGoals) { tipType = 'HOME_WIN'; tip = `${input.homeTeam} win`; recommendedPick = `${input.homeTeam} ကို ရွေးချယ်ပါ`; selectedSide = 'HOME'; }
+    else if (awayGoals > homeGoals) { tipType = 'AWAY_WIN'; tip = `${input.awayTeam} win`; recommendedPick = `${input.awayTeam} ကို ရွေးချယ်ပါ`; selectedSide = 'AWAY'; }
+    else { tipType = 'DRAW'; tip = 'Draw'; recommendedPick = 'သရေ ရွေးချယ်ပါ'; selectedSide = null; }
+  }
 
   const predictedScore = `${Math.max(0, homeGoals)} - ${Math.max(0, awayGoals)}`;
-  const conf = Math.max(66, Math.min(78, 66 + Math.round(Math.min(12, Math.abs(diff) * 8))));
+  const conf = Math.max(66, Math.min(78, confidence + Math.round(Math.min(6, Math.abs(diff) * 4))));
+  const winnerText = homeGoals > awayGoals ? `${input.homeTeam} ဘက်သာ` : awayGoals > homeGoals ? `${input.awayTeam} ဘက်သာ` : 'သရေမျှနိုင်ခြေ';
   const analysis = body
-    ? `${input.homeTeam} vs ${input.awayTeam}: form/standing trend နှင့် Myanmar line ${input.bodyOddsRaw} ကို အခြေခံ၍ ${recommendedPick.replace(' ရွေးပါ', '')} ဘက်ကို ဦးစားပေးသည်။`
-    : `${input.homeTeam} vs ${input.awayTeam}: goal trend နှင့် ${goal ? `Goal ${input.goalTotalRaw}` : 'market line'} ကို အခြေခံ၍ ${recommendedPick.replace(' ရွေးပါ', '')} သည် တန်ဖိုးရှိသည်။`;
+    ? `${input.homeTeam} vs ${input.awayTeam}: ဖောင်းစမ်းမှုနှင့် Myanmar line ${input.bodyOddsRaw} ကိုအခြေခံ၍ ${winnerText} (${predictedScore}) ဟုခန့်မှန်းပြီး ${recommendedPick.replace(' ရွေးပါ', '')} ကိုရွေးချယ်သည်။`
+    : `${input.homeTeam} vs ${input.awayTeam}: ဖောင်းစမ်းမှုနှင့်ဂိုးမျှော်မှန်းချက်အရ ${winnerText} (${predictedScore}) ဖြစ်နိုင်ပြီး ${recommendedPick.replace(' ရွေးပါ', '')} သည်တန်ဖိုးရှိသည်။`;
 
   const baseSpecial = defaultSpecialMarkets(input, body, goal, selectedSide);
   const special = reconcileSpecialMarkets({
@@ -556,7 +679,7 @@ function buildDeterministicDraft(
     favoriteSide: input.favoriteSide ?? null,
   });
 
-  return {
+  const base: DraftLike = {
     tipType,
     tip,
     confidence: conf,
@@ -570,6 +693,14 @@ function buildDeterministicDraft(
     specialBtts: special.btts,
     specialHtFt: special.htFt,
   };
+  return reconcileTipWithScore({
+    ...base,
+    homeTeam: input.homeTeam,
+    awayTeam: input.awayTeam,
+    bodyOddsRaw: input.bodyOddsRaw ?? null,
+    favoriteSide: input.favoriteSide ?? null,
+    bodySelection: input.bodySelection ?? null,
+  });
 }
 
 function buildFallbackDraft(
