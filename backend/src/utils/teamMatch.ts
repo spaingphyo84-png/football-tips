@@ -34,6 +34,10 @@ const STOP_WORDS = new Set([
   'sp',
   'al',
   'el',
+  // Common provider-added city qualifiers that break cross-source dedupe.
+  'amsterdam',
+  'eindhoven',
+  'rotterdam',
 ]);
 
 const ALIASES: Record<string, string> = {
@@ -56,6 +60,11 @@ const ALIASES: Record<string, string> = {
   glasgow: 'glasgow',
   lisbon: 'lisbon',
   sporting: 'sporting',
+  // Cross-provider club aliases.
+  ajax: 'afc ajax',
+  goahead: 'go ahead eagles',
+  nacional: 'cd nacional',
+  moreirense: 'moreirense',
 };
 
 function stripDiacritics(value: string): string {
@@ -63,9 +72,13 @@ function stripDiacritics(value: string): string {
 }
 
 export function normalizeTeamName(name: string): string {
-  const expanded = stripDiacritics(String(name ?? ''))
+  const cleaned = stripDiacritics(String(name ?? ''))
     .toLowerCase()
     .replace(/&/g, ' and ')
+    // Collapse abbreviation dots: "C.D." -> "CD", "A.F.C." -> "AFC"
+    .replace(/\b([a-z])\.(?=[a-z]\b)/g, '$1');
+
+  const expanded = cleaned
     .replace(/[^a-z0-9]+/g, ' ')
     .split(' ')
     .flatMap((token) => (ALIASES[token] ?? token).split(' '))

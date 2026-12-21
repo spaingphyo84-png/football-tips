@@ -8,7 +8,7 @@ import {
   type LineSide,
   type TotalSide,
 } from './marketConsensus';
-import { normalizeTeamName } from '../utils/teamMatch';
+import { normalizeTeamName, teamNameSimilarity } from '../utils/teamMatch';
 import { normalizeMyanmarOddsRaw } from '../utils/myanmarOdds';
 import { footballDayStart, footballDayEnd, bettingCycleLabel } from '../utils/bettingDay';
 
@@ -120,6 +120,8 @@ export interface AutoSlateSummary {
   publishedCount?: number;
   /** Short human-readable diagnostics for the Admin UI. */
   diagnostics?: string[];
+  /** Existing SKIPPED/held-back rows promoted to FREE on this run. */
+  promotedSkipped?: number;
 }
 
 // ---- In-flight mutex ----
@@ -412,16 +414,20 @@ export async function fetchSlateFixtures(_now: Date): Promise<SlateFetchResult> 
   if (anchor) diagnostics.push(`Provider time anchor: ${anchor.toISOString()}`);
 
   const espn: SlateFixture[] = [];
-  const espnSeen = new Set<string>();
   for (const event of snapshot.events) {
     if (isFinishedEvent(event)) continue;
     if (!isMajorLeague(event.league)) continue;
     if (!event.kickoff || !withinUpcomingWindow(event.kickoff, anchor)) continue;
-    const key = compoundMatchKey(event.homeTeam, event.awayTeam, event.kickoff);
-    if (espnSeen.has(key)) continue;
-    espnSeen.add(key);
     const fixture = slateFromEspnEvent(event);
-    if (fixture) espn.push(fixture);
+    if (!fixture) continue;
+    const dup = espn.find((item) =>
+      sameFixture(item.homeTeam, item.awayTeam, item.kickoff, fixture.homeTeam, fixture.awayTeam, fixture.kickoff)
+    );
+    if (dup) {
+      if (fixture.consensus && !dup.consensus) Object.assign(dup, fixture);
+      continue;
+    }
+    espn.push(fixture);
   }
 
   let footballData: SlateFixture[] = [];
@@ -460,20 +466,16 @@ export async function fetchSlateFixtures(_now: Date): Promise<SlateFetchResult> 
   }
 
   // Merge: prefer the entry carrying ESPN odds when the same fixture appears in
-  // both providers.
-  const seen = new Set<string>();
+  // both providers. Fuzzy match names to collapse provider naming drift.
   const merged: SlateFixture[] = [];
   for (const fixture of [...footballData, ...espn]) {
-    const key = compoundMatchKey(fixture.homeTeam, fixture.awayTeam, kickoffIso(fixture.kickoff));
-    const existingIndex = merged.findIndex(
-      (item) => compoundMatchKey(item.homeTeam, item.awayTeam, kickoffIso(item.kickoff)) === key
+    const existingIndex = merged.findIndex((item) =>
+      sameFixture(item.homeTeam, item.awayTeam, item.kickoff, fixture.homeTeam, fixture.awayTeam, fixture.kickoff)
     );
     if (existingIndex >= 0) {
       if (fixture.consensus && !merged[existingIndex].consensus) merged[existingIndex] = fixture;
       continue;
     }
-    if (seen.has(key)) continue;
-    seen.add(key);
     merged.push(fixture);
   }
 
@@ -493,23 +495,46 @@ export async function fetchSlateFixtures(_now: Date): Promise<SlateFetchResult> 
   };
 }
 
-async function alreadyPublishedKeys(reference: Date): Promise<Set<string>> {
+type PublishedMatchRef = { homeTeam: string; awayTeam: string; kickoff: Date };
+
+async function alreadyPublishedMatches(reference: Date): Promise<PublishedMatchRef[]> {
   const start = footballDayStart(reference);
   const end = footballDayEnd(reference);
-  const matches = await prisma.match.findMany({
+  return prisma.match.findMany({
     where: { kickoff: { gte: start, lte: end } },
     select: { homeTeam: true, awayTeam: true, kickoff: true },
   });
-  return new Set(
-    matches.map((match) => compoundMatchKey(match.homeTeam, match.awayTeam, match.kickoff))
-  );
 }
 
-/** Compound dedup key: normalized home + away + Football Day start date. */
-function compoundMatchKey(homeTeam: string, awayTeam: string, kickoff: Date | string): string {
-  const date = kickoff instanceof Date ? kickoff : new Date(kickoff);
-  const dayKey = Number.isNaN(date.getTime()) ? 'unknown' : footballDayStart(date).toISOString();
-  return `${normalizeTeamName(homeTeam)}|${normalizeTeamName(awayTeam)}|${dayKey}`;
+function isSameFootballDay(a: Date | string, b: Date | string): boolean {
+  const da = a instanceof Date ? a : new Date(a);
+  const db = b instanceof Date ? b : new Date(b);
+  if (Number.isNaN(da.getTime()) || Number.isNaN(db.getTime())) return false;
+  return footballDayStart(da).getTime() === footballDayStart(db).getTime();
+}
+
+function sameFixture(
+  aHome: string,
+  aAway: string,
+  aKickoff: Date | string,
+  bHome: string,
+  bAway: string,
+  bKickoff: Date | string
+): boolean {
+  if (!isSameFootballDay(aKickoff, bKickoff)) return false;
+  const homeScore = teamNameSimilarity(aHome, bHome);
+  const awayScore = teamNameSimilarity(aAway, bAway);
+  if (homeScore >= 0.82 && awayScore >= 0.82) return true;
+  // Catch provider name drift (e.g. "AFC Ajax" vs "Ajax Amsterdam") when one side matches strongly.
+  if (homeScore >= 0.95 && awayScore >= 0.65) return true;
+  if (awayScore >= 0.95 && homeScore >= 0.65) return true;
+  return false;
+}
+
+function isAlreadyPublished(fixture: SlateFixture, published: PublishedMatchRef[]): boolean {
+  return published.some((match) =>
+    sameFixture(fixture.homeTeam, fixture.awayTeam, fixture.kickoff, match.homeTeam, match.awayTeam, match.kickoff)
+  );
 }
 
 export interface ResetOcrStatsSummary {
@@ -600,6 +625,27 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  *  4. derive Myanmar body/goal lines from international consensus
  *  5. prepare grounded items the caller auto-publishes (top 2-3 VIP).
  */
+/**
+ * Promote any existing SKIPPED / held-back active matches in the current window
+ * into the public FREE feed. This makes previously hidden matches visible now.
+ */
+export async function promoteSkippedToFree(_now: Date = new Date()): Promise<number> {
+  // Promote all legacy held-back pending picks so they appear on the public Home feed.
+  // (Only pending, non-archived, non-void matches; settled history stays untouched.)
+  const result = await prisma.prediction.updateMany({
+    where: {
+      isSkipped: true,
+      resultStatus: 'PENDING',
+      match: {
+        archivedAt: null,
+        status: { not: 'VOID' },
+      },
+    },
+    data: { isSkipped: false, isFree: true, publishedAt: new Date() },
+  });
+  return result.count;
+}
+
 export async function runAutoSlate(
   now: Date = new Date(),
   options: AutoSlateRunOptions = {}
@@ -623,6 +669,10 @@ export async function runAutoSlate(
   lastAutoSyncAt = new Date();
   lastAutoSyncError = null;
   try {
+    const promotedSkipped = await promoteSkippedToFree(now).catch((err) => {
+      console.warn('[auto-slate] promote skipped failed:', (err as Error).message);
+      return 0;
+    });
     const fetched = await fetchSlateFixtures(now);
     // Anchor dedupe on the provider's own kickoff time, not the server clock,
     // so a drifted server cannot re-publish the same Football Day twice.
@@ -630,11 +680,23 @@ export async function runAutoSlate(
       .map((fixture) => new Date(fixture.kickoff).getTime())
       .filter((time) => !Number.isNaN(time));
     const reference = kickoffTimes.length ? new Date(Math.min(...kickoffTimes)) : now;
-    const publishedKeys = await alreadyPublishedKeys(reference);
+    const publishedMatches = await alreadyPublishedMatches(reference);
 
-    const incoming = fetched.fixtures
-      .filter((fixture) => !publishedKeys.has(fixtureKey(fixture)))
-      .slice(0, SLATE_MAX_FIXTURES);
+    // Dedupe against DB and within the incoming batch using fuzzy team matching
+    // (normalizes provider naming drift like "Ajax Amsterdam" vs "AFC Ajax").
+    const incoming: SlateFixture[] = [];
+    for (const fixture of fetched.fixtures) {
+      if (isAlreadyPublished(fixture, publishedMatches)) continue;
+      const duplicate = incoming.find((item) =>
+        sameFixture(item.homeTeam, item.awayTeam, item.kickoff, fixture.homeTeam, fixture.awayTeam, fixture.kickoff)
+      );
+      if (duplicate) {
+        if (fixture.consensus && !duplicate.consensus) Object.assign(duplicate, fixture);
+        continue;
+      }
+      incoming.push(fixture);
+      if (incoming.length >= SLATE_MAX_FIXTURES) break;
+    }
 
     const items: PreparedSlateItem[] = [];
     const analysed: SlateFixture[] = [];
@@ -704,8 +766,10 @@ export async function runAutoSlate(
       fetchedCount: fetched.fetchedCount,
       filteredCount: fetched.filteredCount,
       publishedCount: 0,
+      promotedSkipped,
       diagnostics: [
         ...fetched.diagnostics,
+        ...(promotedSkipped > 0 ? [`Promoted ${promotedSkipped} previously held-back match(es) to FREE.`] : []),
         ...failedMatches.slice(0, 5).map((failure) => `Skipped match: ${failure}`),
       ],
     };
@@ -728,10 +792,6 @@ export async function runAutoSlate(
   } finally {
     slateSyncInFlight = false;
   }
-}
-
-function fixtureKey(fixture: SlateFixture): string {
-  return compoundMatchKey(fixture.homeTeam, fixture.awayTeam, kickoffIso(fixture.kickoff)).toLowerCase();
 }
 
 function kickoffIso(value: string): string {

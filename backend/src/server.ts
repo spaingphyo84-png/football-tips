@@ -42,6 +42,15 @@ async function main() {
     await bootstrap();
     startMaintenanceScheduler();
     startTelegramPolling();
+
+    // Promote any legacy held-back/skipped active matches to FREE on startup.
+    try {
+      const { promoteSkippedToFree } = await import('./services/autoDailySlate');
+      const promoted = await promoteSkippedToFree(new Date());
+      if (promoted > 0) console.log(`[startup] promoted ${promoted} held-back match(es) to FREE`);
+    } catch (err) {
+      console.warn('[startup] promote skipped failed:', (err as Error).message);
+    }
   }
 
   async function shutdown(signal: string) {

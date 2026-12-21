@@ -657,7 +657,7 @@ describe("today's fixtures and auto-publish (football-data.org + Groq)", () => {
     expect(vip.predictedScore).toBeNull();
   });
 
-  it('auto-skips low-confidence risky picks and keeps them out of the public feed', async () => {
+  it('publishes low-confidence non-VIP picks as FREE instead of skipping them', async () => {
     const stamp = Date.now();
     const fetchMock = jest.fn();
     fetchMock
@@ -709,49 +709,18 @@ describe("today's fixtures and auto-publish (football-data.org + Groq)", () => {
       });
 
     expect(res.status).toBe(201);
-    expect(res.body.count).toBe(1);
-    expect(res.body.skippedCount).toBe(1);
-    expect(res.body.predictions[0]).toMatchObject({
-      isSkipped: false,
-      isFree: false,
-      isBanker: true,
-      confidence: 92,
-    });
-    expect(res.body.skippedPredictions[0]).toMatchObject({
-      isSkipped: true,
-      isBanker: false,
-      confidence: 65,
-    });
-
-    expect(res.status).toBe(201);
-    expect(res.body.count).toBe(1);
-    expect(res.body.skippedCount).toBe(1);
-    expect(res.body.predictions[0]).toMatchObject({
-      isSkipped: false,
-      isBanker: true,
-      confidence: 92,
-    });
-    expect(res.body.skippedPredictions[0]).toMatchObject({
-      isSkipped: true,
-      confidence: 65,
-    });
+    expect(res.body.count).toBe(2);
+    expect(res.body.skippedCount).toBe(0);
 
     const publicRes = await request(app).get('/api/predictions');
     const visible = publicRes.body.predictions.filter(
       (prediction: any) => prediction.match.league === `Risky League ${stamp}`
     );
-    expect(visible).toHaveLength(1);
-    expect(visible[0].match.homeTeam).toBe(`Safe Home ${stamp}`);
-
-    const skippedRes = await request(app)
-      .get('/api/predictions/skipped')
-      .set('Authorization', `Bearer ${admin}`);
-    expect(skippedRes.status).toBe(200);
-    const skipped = skippedRes.body.predictions.filter(
-      (prediction: any) => prediction.match.league === `Risky League ${stamp}`
-    );
-    expect(skipped).toHaveLength(1);
-    expect(skipped[0].match.homeTeam).toBe(`Risky Home ${stamp}`);
+    expect(visible).toHaveLength(2);
+    // Top pick VIP, the rest FREE (no skipped/hidden).
+    expect(visible.filter((p: any) => !p.isFree)).toHaveLength(1);
+    expect(visible.filter((p: any) => p.isFree)).toHaveLength(1);
+    expect(visible.every((p: any) => p.isSkipped === false)).toBe(true);
   });
 
   it('settles predictions from an uploaded past-results screenshot', async () => {

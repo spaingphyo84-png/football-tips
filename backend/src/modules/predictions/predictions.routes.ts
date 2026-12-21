@@ -34,6 +34,7 @@ import {
   recordAutoSyncResult,
   setAutoSyncJobRunning,
   resetLegacyOcrStats,
+  promoteSkippedToFree,
 } from '../../services/autoDailySlate';
 
 export const predictionsRouter = Router();
@@ -357,8 +358,6 @@ function preparePublishItem(raw: any, index: number): PreparedImportItem {
     },
   };
 }
-
-const AUTO_SKIP_CONFIDENCE = 72;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -795,11 +794,46 @@ predictionsRouter.get('/', optionalAuth, async (req, res) => {
     .filter((p) => !p.isFree && typeof p.confidence === 'number')
     .reduce((m, p) => Math.max(m, Number(p.confidence)), 0);
 
+  // Promote any legacy held-back/skipped active matches to FREE so they appear immediately.
+  if (env.nodeEnv !== 'test') {
+    await promoteSkippedToFree(now).catch(() => {
+      /* best-effort */
+    });
+  }
+
+  // Re-read after promotion when we may have just un-skipped rows.
+  const finalPredictions = env.nodeEnv !== 'test'
+    ? await prisma.prediction.findMany({
+        where: includeArchived
+          ? {}
+          : {
+              isSkipped: false,
+              match: {
+                archivedAt: null,
+                status: { notIn: ['FINISHED', 'VOID'] },
+                OR: [
+                  { kickoff: { gte: cycleStart, lte: cycleEnd } },
+                  { kickoff: { gte: activeFrom, lte: activeTo } },
+                ],
+              },
+            },
+        include: { match: true },
+        orderBy: [{ displayOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      })
+    : predictions;
+
+  const finalSerialized = finalPredictions.map((prediction) => serializePrediction(prediction, canViewFull));
+  const finalVipCount = finalSerialized.filter((p) => !p.isFree).length;
+  const finalSuperBankerCount = finalSerialized.filter((p) => !p.isFree && p.isBanker).length;
+  const finalMaxVipConfidence = finalSerialized
+    .filter((p) => !p.isFree && typeof p.confidence === 'number')
+    .reduce((m, p) => Math.max(m, Number(p.confidence)), 0);
+
   // Triple-trigger #1 (public home load): if today's slate is empty, kick off a
   // background auto-sync so matches appear within seconds — no admin login.
   if (
     env.nodeEnv !== 'test' &&
-    predictions.length === 0 &&
+    finalPredictions.length === 0 &&
     !getSlateSyncStatus().running &&
     !req.user // only for guest visitors to avoid recursive triggers on admin screens
   ) {
@@ -814,8 +848,8 @@ predictionsRouter.get('/', optionalAuth, async (req, res) => {
     footballDayWindow: footballDayWindowLabel(now),
     cycleStart: footballDayStart(now).toISOString(),
     cycleEnd: footballDayEnd(now).toISOString(),
-    vipTeaser: { vipCount, superBankerCount, maxVipConfidence },
-    predictions: serialized,
+    vipTeaser: { vipCount: finalVipCount, superBankerCount: finalSuperBankerCount, maxVipConfidence: finalMaxVipConfidence },
+    predictions: finalSerialized,
   });
 });
 
@@ -910,8 +944,7 @@ predictionsRouter.get('/history', optionalAuth, async (req, res) => {
   });
 });
 
-// Admin-only review queue for risky matches auto-skipped during screenshot
-// auto-publish (confidence < 72). These never appear on the public feed.
+// Admin-only review queue for risky/skipped matches (legacy). New auto-sync publishes all as FREE/VIP.
 predictionsRouter.get('/skipped', authenticate, requireRole('ADMIN'), async (_req, res) => {
   const predictions = await prisma.prediction.findMany({
     where: { isSkipped: true, match: { archivedAt: null } },
@@ -1138,12 +1171,9 @@ predictionsRouter.post(
     }
 
     try {
-      const created = await createPreparedBatch(prepared, {
-        skipBelowConfidence: AUTO_SKIP_CONFIDENCE,
-      });
+      // Publish all valid matches directly (top 2-3 become VIP via tiering; rest FREE).
+      const created = await createPreparedBatch(prepared);
 
-      // Only confident single picks go live; risky matches stay unpublished and
-      // are surfaced in the admin "Skipped / Risky Games" review section.
       const published = created.filter((prediction) => !prediction.isSkipped);
       const skipped = created.filter((prediction) => prediction.isSkipped);
 
@@ -1176,10 +1206,13 @@ interface AutoSyncResult {
 function autoSyncMessage(summary: AutoSlateSummary, published: number, skipped: number): string {
   const fetchedCount = summary.fetchedCount ?? summary.fetched;
   const filteredCount = summary.filteredCount ?? 0;
+  const promoted = summary.promotedSkipped ?? 0;
   const diagnostics = summary.diagnostics?.slice(0, 5).join(' ') ?? '';
   return (
     `Fetched ${fetchedCount} fixture(s); filtered ${filteredCount}; analysed ${summary.analysed}; ` +
-    `published ${published} (${summary.vip} VIP / ${summary.free} FREE); skipped ${skipped}.` +
+    `published ${published} (${summary.vip} VIP / ${summary.free} FREE); skipped ${skipped}` +
+    (promoted > 0 ? `; promoted ${promoted} held-back to FREE` : '') +
+    '.' +
     (diagnostics ? ` ${diagnostics}` : '')
   );
 }
@@ -1204,12 +1237,12 @@ async function publishSlateItem(
     }
   }
 
-  // Auto-synced predictions are always publish-ready: never leave a prepared
-  // fixture hidden behind the manual "skipped/risky" review queue.
+  // Auto-synced predictions are always publish-ready as FREE by default.
+  // (VIP tier is finalized after the batch; nothing stays skipped.)
   if (ids.length) {
     await prisma.prediction.updateMany({
       where: { id: { in: ids } },
-      data: { isSkipped: false, publishedAt: new Date() },
+      data: { isSkipped: false, isFree: true, publishedAt: new Date() },
     });
   }
 }
