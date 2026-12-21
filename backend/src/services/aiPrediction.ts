@@ -253,6 +253,57 @@ function pickForBest(markets: SpecialMarkets): string {
   return markets.doubleChance;
 }
 
+function parseScore(score: string | null | undefined): { home: number; away: number } | null {
+  const m = String(score ?? '').trim().match(/(\d+)\s*[-:]\s*(\d+)/);
+  if (!m) return null;
+  return { home: Number(m[1]), away: Number(m[2]) };
+}
+
+export function reconcileSpecialMarkets(input: {
+  predictedScore?: string | null;
+  specialDoubleChance?: string | null;
+  specialBtts?: string | null;
+  specialHtFt?: string | null;
+  bestSpecialMarketType?: string | null;
+  favoriteSide?: 'HOME' | 'AWAY' | '' | null;
+}): SpecialMarkets {
+  const score = parseScore(input.predictedScore);
+  const fav = input.favoriteSide === 'AWAY' ? 'AWAY' : 'HOME';
+  let dc = normalizeDoubleChance(input.specialDoubleChance, fav === 'AWAY' ? 'X2 (Draw or Away)' : '1X (Home or Draw)');
+  let btts = normalizeBtts(input.specialBtts, 'No (NG)');
+  let htft = normalizeHtFt(input.specialHtFt, fav === 'AWAY' ? 'X/2' : '1/1');
+  let best = normalizeBestSpecialMarket(input.bestSpecialMarketType, 'DOUBLE_CHANCE');
+
+  if (score) {
+    const { home, away } = score;
+    // BTTS must match score.
+    btts = home > 0 && away > 0 ? 'Yes (GG)' : 'No (NG)';
+
+    // Double chance must match full-time result.
+    if (home > away) dc = '1X (Home or Draw)';
+    else if (away > home) dc = 'X2 (Draw or Away)';
+    else dc = fav === 'AWAY' ? 'X2 (Draw or Away)' : '1X (Home or Draw)';
+
+    // HT/FT must align with full-time result.
+    if (home > away) htft = home >= 2 && away === 0 ? '1/1' : 'X/1';
+    else if (away > home) htft = away >= 2 && home === 0 ? '2/2' : 'X/2';
+    else htft = home === 0 && away === 0 ? 'X/X' : '1/X';
+  }
+
+  // Best market: prefer DC when clear fav, BTTS only when score supports it clearly, HT/FT otherwise.
+  if (score) {
+    const { home, away } = score;
+    const goalDiff = Math.abs(home - away);
+    const total = home + away;
+    if (goalDiff === 0) best = btts === 'Yes (GG)' ? 'BTTS' : 'DOUBLE_CHANCE';
+    else if (goalDiff >= 2) best = 'DOUBLE_CHANCE';
+    else if (total >= 3 && btts === 'Yes (GG)') best = 'BTTS';
+    else best = 'DOUBLE_CHANCE';
+  }
+
+  return { doubleChance: dc, btts, htFt: htft, best };
+}
+
 function normalizeDraft(
   raw: any,
   provider: string,
@@ -301,10 +352,16 @@ function normalizeDraft(
   const btts = normalizeBtts(raw?.btts ?? raw?.specialBtts, fallbackSpecial.btts);
   const htFt = normalizeHtFt(raw?.htFt ?? raw?.specialHtFt, fallbackSpecial.htFt);
   const best = normalizeBestSpecialMarket(raw?.bestSpecialMarket ?? raw?.bestSpecialMarketType, fallbackSpecial.best);
-  const markets: SpecialMarkets = { doubleChance, btts, htFt, best };
-  const specialPick = typeof raw?.bestSpecialMarketPick === 'string' && raw.bestSpecialMarketPick.trim()
-    ? raw.bestSpecialMarketPick.trim()
-    : pickForBest(markets);
+  const predictedScore = normalizeScore(raw?.predictedScore);
+  const reconciled = reconcileSpecialMarkets({
+    predictedScore,
+    specialDoubleChance: doubleChance,
+    specialBtts: btts,
+    specialHtFt: htFt,
+    bestSpecialMarketType: best,
+    favoriteSide: input?.favoriteSide ?? null,
+  });
+  const specialPick = pickForBest(reconciled);
 
   return {
     tipType,
@@ -314,17 +371,17 @@ function normalizeDraft(
       raw?.analysis,
       'Myanmar odds အပေါ် အခြေခံ၍ တန်ဖိုးရှိသော ရွေးချယ်မှုဖြစ်သည်။'
     ),
-    predictedScore: normalizeScore(raw?.predictedScore),
+    predictedScore,
     recommendedPick:
       typeof raw?.recommendedPick === 'string' && raw.recommendedPick.trim()
         ? raw.recommendedPick.trim()
         : tip,
     provider,
-    bestSpecialMarketType: best,
+    bestSpecialMarketType: reconciled.best,
     bestSpecialMarketPick: specialPick,
-    specialDoubleChance: doubleChance,
-    specialBtts: btts,
-    specialHtFt: htFt,
+    specialDoubleChance: reconciled.doubleChance,
+    specialBtts: reconciled.btts,
+    specialHtFt: reconciled.htFt,
   };
 }
 
@@ -452,7 +509,15 @@ function buildFallbackDraft(
             : tipType === 'HOME_WIN'
               ? 'HOME'
               : null;
-  const special = defaultSpecialMarkets(input, body, goal, selectedSide);
+  const baseSpecial = defaultSpecialMarkets(input, body, goal, selectedSide);
+  const special = reconcileSpecialMarkets({
+    predictedScore: '1 - 1',
+    specialDoubleChance: baseSpecial.doubleChance,
+    specialBtts: baseSpecial.btts,
+    specialHtFt: baseSpecial.htFt,
+    bestSpecialMarketType: baseSpecial.best,
+    favoriteSide: input.favoriteSide ?? null,
+  });
 
   return {
     tipType,

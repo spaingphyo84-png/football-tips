@@ -115,20 +115,42 @@ function draftFromExtractedMatch(match: ExtractedMatch) {
   }
 
   const special = defaultSpecialMarketForMatch(match);
-  const pick = special.type === 'BTTS' ? `BTTS: ${special.btts}` : special.type === 'HT_FT' ? `HT/FT: ${special.htFt}` : special.doubleChance;
+  // Reconcile with default predicted score to avoid contradictions.
+  let dc = special.doubleChance;
+  let btts = special.btts;
+  let htft = special.htFt;
+  let best = special.type as 'DOUBLE_CHANCE' | 'BTTS' | 'HT_FT';
+  const predictedScore = '1 - 0';
+  const sm = predictedScore.match(/(\d+)\s*[-:]\s*(\d+)/);
+  if (sm) {
+    const hg = Number(sm[1]); const ag = Number(sm[2]);
+    btts = hg > 0 && ag > 0 ? 'Yes (GG)' : 'No (NG)';
+    if (hg > ag) dc = '1X (Home or Draw)';
+    else if (ag > hg) dc = 'X2 (Draw or Away)';
+    else dc = match.favoriteSide === 'AWAY' ? 'X2 (Draw or Away)' : '1X (Home or Draw)';
+    if (hg > ag) htft = hg >= 2 && ag === 0 ? '1/1' : 'X/1';
+    else if (ag > hg) htft = ag >= 2 && hg === 0 ? '2/2' : 'X/2';
+    else htft = hg === 0 && ag === 0 ? 'X/X' : '1/X';
+    const goalDiff = Math.abs(hg - ag); const total = hg + ag;
+    if (goalDiff === 0) best = btts === 'Yes (GG)' ? 'BTTS' : 'DOUBLE_CHANCE';
+    else if (goalDiff >= 2) best = 'DOUBLE_CHANCE';
+    else if (total >= 3 && btts === 'Yes (GG)') best = 'BTTS';
+    else best = 'DOUBLE_CHANCE';
+  }
+  const pick = best === 'BTTS' ? `BTTS: ${btts}` : best === 'HT_FT' ? `HT/FT: ${htft}` : dc;
   return {
     tipType,
     tip,
     confidence,
     analysis: match.analysis ?? fallbackAnalysis,
-    predictedScore: '1 - 0',
+    predictedScore,
     recommendedPick: tip,
     draftProvider: 'extract',
-    bestSpecialMarketType: special.type,
+    bestSpecialMarketType: best,
     bestSpecialMarketPick: pick,
-    specialDoubleChance: special.doubleChance,
-    specialBtts: special.btts,
-    specialHtFt: special.htFt,
+    specialDoubleChance: dc,
+    specialBtts: btts,
+    specialHtFt: htft,
   };
 }
 
@@ -239,7 +261,29 @@ function inferSpecialMarkets(prediction: any) {
   if (!existingBtts && pickBtts) btts = pickBtts;
   if (!existingHtft && pickHtft) htft = pickHtft;
 
-  const resolvedBest = bestType ?? 'DOUBLE_CHANCE';
+  // Enforce consistency with predicted score.
+  const scoreMatch = String(prediction.predictedScore ?? '').trim().match(/(\d+)\s*[-:]\s*(\d+)/);
+  let resolvedBest: 'DOUBLE_CHANCE' | 'BTTS' | 'HT_FT' = (bestType ?? 'DOUBLE_CHANCE') as any;
+  if (scoreMatch) {
+    const home = Number(scoreMatch[1]);
+    const away = Number(scoreMatch[2]);
+    btts = home > 0 && away > 0 ? 'Yes (GG)' : 'No (NG)';
+    if (home > away) dc = '1X (Home or Draw)';
+    else if (away > home) dc = 'X2 (Draw or Away)';
+    else dc = favAway ? 'X2 (Draw or Away)' : '1X (Home or Draw)';
+
+    if (home > away) htft = home >= 2 && away === 0 ? '1/1' : 'X/1';
+    else if (away > home) htft = away >= 2 && home === 0 ? '2/2' : 'X/2';
+    else htft = home === 0 && away === 0 ? 'X/X' : '1/X';
+
+    const goalDiff = Math.abs(home - away);
+    const total = home + away;
+    if (goalDiff === 0) resolvedBest = btts === 'Yes (GG)' ? 'BTTS' : 'DOUBLE_CHANCE';
+    else if (goalDiff >= 2) resolvedBest = 'DOUBLE_CHANCE';
+    else if (total >= 3 && btts === 'Yes (GG)') resolvedBest = 'BTTS';
+    else resolvedBest = 'DOUBLE_CHANCE';
+  }
+
   return { specialDoubleChance: dc, specialBtts: btts, specialHtFt: htft, bestSpecialMarketType: resolvedBest };
 }
 

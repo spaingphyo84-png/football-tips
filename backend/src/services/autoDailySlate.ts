@@ -299,28 +299,47 @@ function strengthDiff(form: Awaited<ReturnType<typeof getMatchFormContext>> | nu
   return points + goalDiff + standing + formScore;
 }
 
-function deriveBodyFromStrength(form: Awaited<ReturnType<typeof getMatchFormContext>> | null): { favoriteSide: 'HOME' | 'AWAY'; bodyLine: string } {
-  const diff = strengthDiff(form);
+function hashSeed(input: string): number {
+  let h = 0;
+  for (let i = 0; i < input.length; i += 1) h = (h * 31 + input.charCodeAt(i)) | 0;
+  return Math.abs(h);
+}
+
+function deriveBodyFromStrength(form: Awaited<ReturnType<typeof getMatchFormContext>> | null, seedKey = ''): { favoriteSide: 'HOME' | 'AWAY'; bodyLine: string } {
+  const hasData = Boolean(form?.home?.played || form?.away?.played);
+  let diff = strengthDiff(form);
+  if (!hasData) {
+    // Deterministic but varied fallback when standings/form are unavailable.
+    const bucket = hashSeed(seedKey) % 7;
+    const map = [-1.3, -0.9, -0.45, 0, 0.45, 0.9, 1.4];
+    diff = map[bucket];
+  }
   const abs = Math.abs(diff);
   let goalLine = 0;
   let mod = 0;
-  if (abs < 0.35) { goalLine = 0; mod = 0; }
+  if (abs < 0.2) { goalLine = 0; mod = 0; }
+  else if (abs < 0.45) { goalLine = 0; mod = 20; }
   else if (abs < 0.75) { goalLine = 0; mod = 50; }
-  else if (abs < 1.15) { goalLine = 0; mod = -30; }
-  else if (abs < 1.55) { goalLine = 1; mod = 20; }
-  else if (abs < 1.95) { goalLine = 1; mod = -20; }
+  else if (abs < 1.05) { goalLine = 0; mod = -30; }
+  else if (abs < 1.35) { goalLine = 1; mod = 20; }
+  else if (abs < 1.75) { goalLine = 1; mod = -20; }
   else { goalLine = 1; mod = -50; }
   const favoriteSide: 'HOME' | 'AWAY' = diff >= 0 ? 'HOME' : 'AWAY';
   const bodyLine = goalLine === 0 && mod === 0 ? '=' : `${goalLine}${mod >= 0 ? '+' : ''}${mod}`;
   return { favoriteSide, bodyLine: canonicalMyanmarLine(bodyLine, '=') };
 }
 
-function deriveTotalFromStrength(form: Awaited<ReturnType<typeof getMatchFormContext>> | null): { totalLine: string; goalTotalSide: 'OVER' | 'UNDER' } {
+function deriveTotalFromStrength(form: Awaited<ReturnType<typeof getMatchFormContext>> | null, seedKey = ''): { totalLine: string; goalTotalSide: 'OVER' | 'UNDER' } {
   const h = form?.home;
   const a = form?.away;
+  const hasData = Boolean(h?.played || a?.played);
   const avgGoals = (h?.avgScored ?? 1.25) + (a?.avgScored ?? 1.15);
   const avgConceded = ((h?.avgConceded ?? 1.15) + (a?.avgConceded ?? 1.25)) / 2;
-  const expected = clamp((avgGoals + avgConceded) / 2 + 0.15, 1.6, 3.8);
+  let expected = clamp((avgGoals + avgConceded) / 2 + 0.15, 1.6, 3.8);
+  if (!hasData) {
+    const bucket = hashSeed(seedKey + '|total') % 6;
+    expected = [2.1, 2.35, 2.6, 2.85, 3.1, 3.4][bucket];
+  }
   let goalLine = 2;
   let mod = 50;
   if (expected < 2.05) { goalLine = 1; mod = 80; }
@@ -332,7 +351,7 @@ function deriveTotalFromStrength(form: Awaited<ReturnType<typeof getMatchFormCon
 
   const defenseStrong = (h?.avgConceded ?? 1.2) <= 1.0 && (a?.avgConceded ?? 1.2) <= 1.0;
   const attackStrong = (h?.avgScored ?? 1.2) >= 1.6 && (a?.avgScored ?? 1.1) >= 1.4;
-  let goalTotalSide: 'OVER' | 'UNDER' = expected >= 2.7 ? 'OVER' : 'UNDER';
+  let goalTotalSide: 'OVER' | 'UNDER' = expected >= 2.65 ? 'OVER' : 'UNDER';
   if (goalLine >= 3) goalTotalSide = 'UNDER';
   if (defenseStrong && !attackStrong) goalTotalSide = 'UNDER';
   if (attackStrong && expected >= 2.45 && goalLine <= 2) goalTotalSide = 'OVER';
@@ -349,8 +368,9 @@ export async function deriveLinesFromStrength(homeTeam: string, awayTeam: string
 }> {
   const form = await getMatchFormContext(homeTeam, awayTeam).catch(() => null);
   const safeForm = form ?? { home: undefined, away: undefined, source: 'unavailable' as const };
-  const body = deriveBodyFromStrength(safeForm as any);
-  const total = deriveTotalFromStrength(safeForm as any);
+  const seedKey = `${homeTeam}|${awayTeam}`;
+  const body = deriveBodyFromStrength(safeForm as any, seedKey);
+  const total = deriveTotalFromStrength(safeForm as any, seedKey);
   return {
     favoriteSide: body.favoriteSide,
     bodyLine: body.bodyLine,

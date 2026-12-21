@@ -18,6 +18,61 @@ function pickSide(prediction: Prediction | PredictionTeaser): 'HOME' | 'AWAY' | 
   return null;
 }
 
+type SpecialBest = 'DOUBLE_CHANCE' | 'BTTS' | 'HT_FT';
+function parseScore(score: unknown): { home: number; away: number } | null {
+  const m = String(score ?? '').trim().match(/(\d+)\s*[-:]\s*(\d+)/);
+  if (!m) return null;
+  return { home: Number(m[1]), away: Number(m[2]) };
+}
+function normDc(v: unknown): '1X' | 'X2' | '12' | null {
+  const s = String(v ?? '').toUpperCase();
+  if (/\b1\s*X\b/.test(s) || s.includes('HOME OR DRAW')) return '1X';
+  if (/\bX\s*2\b/.test(s) || s.includes('DRAW OR AWAY')) return 'X2';
+  if (/\b12\b/.test(s) || s.includes('HOME OR AWAY')) return '12';
+  return null;
+}
+function normBtts(v: unknown): 'Yes' | 'No' | null {
+  const s = String(v ?? '').toUpperCase();
+  if (/\bYES\b/.test(s) || /\bGG\b/.test(s)) return 'Yes';
+  if (/\bNO\b/.test(s) || /\bNG\b/.test(s)) return 'No';
+  return null;
+}
+function normHt(v: unknown): string | null {
+  const s = String(v ?? '').toUpperCase().replace(/\s+/g, '');
+  const m = s.match(/([12X])\/([12X])/);
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+function reconcileSpecialMarkets(prediction: any) {
+  const score = parseScore(prediction.predictedScore);
+  const fav = prediction.bodySelection === 'AWAY' ? 'AWAY' : 'HOME';
+  let dc = normDc(prediction.specialDoubleChance) ?? normDc(prediction.bestSpecialMarketPick) ?? (fav === 'AWAY' ? 'X2' : '1X');
+  let btts = normBtts(prediction.specialBtts) ?? normBtts(prediction.bestSpecialMarketPick) ?? 'No';
+  let htft = normHt(prediction.specialHtFt) ?? normHt(prediction.bestSpecialMarketPick) ?? (fav === 'AWAY' ? 'X/2' : '1/1');
+  let best: SpecialBest = (prediction.bestSpecialMarketType === 'BTTS' || prediction.bestSpecialMarketType === 'HT_FT' || prediction.bestSpecialMarketType === 'DOUBLE_CHANCE')
+    ? prediction.bestSpecialMarketType
+    : 'DOUBLE_CHANCE';
+
+  if (score) {
+    const { home, away } = score;
+    btts = home > 0 && away > 0 ? 'Yes' : 'No';
+    if (home > away) dc = '1X';
+    else if (away > home) dc = 'X2';
+    else dc = fav === 'AWAY' ? 'X2' : '1X';
+
+    if (home > away) htft = home >= 2 && away === 0 ? '1/1' : 'X/1';
+    else if (away > home) htft = away >= 2 && home === 0 ? '2/2' : 'X/2';
+    else htft = home === 0 && away === 0 ? 'X/X' : '1/X';
+
+    const goalDiff = Math.abs(home - away);
+    const total = home + away;
+    if (goalDiff === 0) best = btts === 'Yes' ? 'BTTS' : 'DOUBLE_CHANCE';
+    else if (goalDiff >= 2) best = 'DOUBLE_CHANCE';
+    else if (total >= 3 && btts === 'Yes') best = 'BTTS';
+    else best = 'DOUBLE_CHANCE';
+  }
+  return { dc, btts, htft, best };
+}
+
 export function PredictionCard({
   prediction,
 }: {
@@ -108,37 +163,11 @@ export function PredictionCard({
       </div>
 
       {(() => {
-        const p: any = prediction;
-        const pick = typeof p.bestSpecialMarketPick === 'string' ? p.bestSpecialMarketPick : '';
-        const normDc = (v: any) => {
-          const s = String(v ?? '').toUpperCase();
-          if (/\b1\s*X\b/.test(s) || s.includes('HOME OR DRAW')) return '1X';
-          if (/\bX\s*2\b/.test(s) || s.includes('DRAW OR AWAY')) return 'X2';
-          if (/\b12\b/.test(s) || s.includes('HOME OR AWAY')) return '12';
-          return null;
-        };
-        const normBtts = (v: any) => {
-          const s = String(v ?? '').toUpperCase();
-          if (/\bYES\b/.test(s) || /\bGG\b/.test(s)) return 'Yes';
-          if (/\bNO\b/.test(s) || /\bNG\b/.test(s)) return 'No';
-          return null;
-        };
-        const normHt = (v: any) => {
-          const s = String(v ?? '').toUpperCase().replace(/\s+/g, '');
-          const m = s.match(/([12X])\/([12X])/);
-          return m ? `${m[1]}/${m[2]}` : null;
-        };
-        const dc = normDc(p.specialDoubleChance) ?? normDc(pick) ?? (p.bodySelection === 'AWAY' ? 'X2' : '1X');
-        const btts = normBtts(p.specialBtts) ?? normBtts(pick) ?? ((p.goalGoalLine ?? 2) >= 3 ? 'Yes' : 'No');
-        const htft = normHt(p.specialHtFt) ?? normHt(pick) ?? (p.bodySelection === 'AWAY' ? 'X/2' : '1/1');
-        const best = (p.bestSpecialMarketType === 'DOUBLE_CHANCE' || p.bestSpecialMarketType === 'BTTS' || p.bestSpecialMarketType === 'HT_FT')
-          ? p.bestSpecialMarketType
-          : (normDc(pick) ? 'DOUBLE_CHANCE' : normBtts(pick) ? 'BTTS' : normHt(pick) ? 'HT_FT' : 'DOUBLE_CHANCE');
-
+        const special = reconcileSpecialMarkets(prediction as any);
         const items = [
-          { key: 'DOUBLE_CHANCE' as const, label: 'Double Chance', value: dc },
-          { key: 'BTTS' as const, label: 'BTTS', value: btts },
-          { key: 'HT_FT' as const, label: 'HT / FT', value: htft },
+          { key: 'DOUBLE_CHANCE' as const, label: 'Double Chance', value: special.dc },
+          { key: 'BTTS' as const, label: 'BTTS', value: special.btts },
+          { key: 'HT_FT' as const, label: 'HT / FT', value: special.htft },
         ];
 
         return (
@@ -148,7 +177,7 @@ export function PredictionCard({
             </p>
             <div className="grid grid-cols-3 gap-2">
               {items.map((item) => {
-                const isBest = best === item.key;
+                const isBest = special.best === item.key;
                 return (
                   <div
                     key={item.key}
