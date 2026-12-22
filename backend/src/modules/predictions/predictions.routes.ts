@@ -79,11 +79,7 @@ function defaultSpecialMarketForMatch(match: {
   const doubleChance = favAway ? 'X2 (Draw or Away)' : '1X (Home or Draw)';
   const btts = (goal && (goal.goalLine >= 3 || match.goalTotalSide === 'UNDER')) ? 'No (NG)' : (goal && goal.goalLine <= 2 ? 'No (NG)' : 'Yes (GG)');
   const htFt = favAway ? 'X/2' : '1/1';
-  let type: 'DOUBLE_CHANCE' | 'BTTS' | 'HT_FT' = 'DOUBLE_CHANCE';
-  if (goal && goal.goalLine >= 3) type = 'BTTS';
-  else if (goal && goal.goalLine <= 2.2 && !favAway) type = 'HT_FT';
-  if (body && body.goalLine === 0) type = 'DOUBLE_CHANCE';
-  return { type, doubleChance, btts, htFt };
+  return { type: 'DOUBLE_CHANCE', doubleChance, btts, htFt };
 }
 
 function draftFromExtractedMatch(match: ExtractedMatch) {
@@ -286,7 +282,9 @@ function inferSpecialMarkets(prediction: any) {
 
     const goalDiff = Math.abs(home - away);
     const total = home + away;
-    if (goalDiff === 0) resolvedBest = btts === 'Yes (GG)' ? 'BTTS' : 'DOUBLE_CHANCE';
+    const dominant = goalDiff >= 2 && Math.min(home, away) === 0 && (Math.max(home, away) === 2 || Math.max(home, away) === 3);
+    if (bestType === 'HT_FT' && dominant && Number(prediction.confidence ?? 0) >= 90) resolvedBest = 'HT_FT';
+    else if (goalDiff === 0) resolvedBest = btts === 'Yes (GG)' ? 'BTTS' : 'DOUBLE_CHANCE';
     else if (goalDiff >= 2) resolvedBest = 'DOUBLE_CHANCE';
     else if (total >= 3 && btts === 'Yes (GG)') resolvedBest = 'BTTS';
     else resolvedBest = 'DOUBLE_CHANCE';

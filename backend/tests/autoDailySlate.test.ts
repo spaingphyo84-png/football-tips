@@ -538,4 +538,44 @@ describe('autoDailySlate', () => {
       expect(slate.filter((p: any) => p.isFree).length).toBeGreaterThanOrEqual(3);
     });
   });
+
+  describe('canonical fixture deduplication against existing DB rows', () => {
+    it('does not publish a canonical duplicate with different provider team names', async () => {
+      const admin = await adminToken();
+      const kickoff = new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString();
+      await createPrediction(admin, {
+        league: 'Primeira Liga',
+        homeTeam: 'Sporting Clube de Portugal',
+        awayTeam: 'GD Estoril Praia',
+        kickoff,
+        isFree: true,
+      });
+
+      const events = [{
+        date: kickoff,
+        status: { type: { state: 'pre', completed: false } },
+        competitions: [{
+          league: { name: 'Primeira Liga' },
+          status: { type: { state: 'pre', completed: false } },
+          competitors: [
+            { homeAway: 'home', team: { displayName: 'Sporting CP' } },
+            { homeAway: 'away', team: { displayName: 'Estoril' } },
+          ],
+          odds: [],
+        }],
+      }];
+      global.fetch = jest.fn().mockImplementation((url: string) =>
+        String(url).includes('site.api.espn.com')
+          ? Promise.resolve({ ok: true, status: 200, text: async () => JSON.stringify({ events }) } as unknown as Response)
+          : Promise.resolve(emptyApiResponse())
+      );
+
+      const result = await runAutoSlate(new Date());
+      expect(result.summary.alreadyPublished).toBeGreaterThanOrEqual(1);
+      const dupes = await prisma.prediction.count({
+        where: { match: { homeTeam: { contains: 'Sporting' }, awayTeam: { contains: 'Estoril' } } },
+      });
+      expect(dupes).toBe(1);
+    });
+  });
 });

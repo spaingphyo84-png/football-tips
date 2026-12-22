@@ -34,6 +34,11 @@ const STOP_WORDS = new Set([
   'se',
   'sv',
   'sp',
+  'cp',
+  'praia',
+  'town',
+  'city',
+  'united',
   'al',
   'el',
   // Common provider-added city qualifiers that break cross-source dedupe.
@@ -70,16 +75,39 @@ const ALIASES: Record<string, string> = {
   moreirense: 'moreirense',
 };
 
+const PHRASE_ALIASES: [RegExp, string][] = [
+  [/\bsporting\s+clube\s+de\s+portugal\b/g, 'sporting'],
+  [/\bsporting\s+cp\b/g, 'sporting'],
+  [/\bsporting\s+lisbon\b/g, 'sporting'],
+  [/\bsporting\s+clube\s+de\s+braga\b/g, 'braga'],
+  [/\bsporting\s+braga\b/g, 'braga'],
+  [/\bsc\s+braga\b/g, 'braga'],
+  [/\bgd\s+estoril\s+praia\b/g, 'estoril'],
+  [/\bestoril\s+praia\b/g, 'estoril'],
+  [/\bmanchester\s+united\b/g, 'manchesterunited'],
+  [/\bmanchester\s+utd\b/g, 'manchesterunited'],
+  [/\bman\s+united\b/g, 'manchesterunited'],
+  [/\bman\s+utd\b/g, 'manchesterunited'],
+  [/\bmanchester\s+city\b/g, 'manchestercity'],
+  [/\bman\s+city\b/g, 'manchestercity'],
+  [/\bac\s+milan\b/g, 'acmilan'],
+  [/\binter\s+milan\b/g, 'internazionale'],
+];
+
 function stripDiacritics(value: string): string {
   return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 }
 
 export function normalizeTeamName(name: string): string {
-  const cleaned = stripDiacritics(String(name ?? ''))
+  let cleaned = stripDiacritics(String(name ?? ''))
     .toLowerCase()
     .replace(/&/g, ' and ')
     // Collapse abbreviation dots: "C.D." -> "CD", "A.F.C." -> "AFC"
     .replace(/\b([a-z])\.(?=[a-z]\b)/g, '$1');
+
+  for (const [pattern, replacement] of PHRASE_ALIASES) {
+    cleaned = cleaned.replace(pattern, replacement);
+  }
 
   const expanded = cleaned
     .replace(/[^a-z0-9]+/g, ' ')
@@ -88,6 +116,14 @@ export function normalizeTeamName(name: string): string {
     .filter((token) => token && !STOP_WORDS.has(token));
 
   return [...new Set(expanded)].join(' ').trim();
+}
+
+/** Canonical home/away fixture key shared by incoming feeds and existing DB rows. */
+export function canonicalFixtureKey(home: string, away: string): string {
+  const homeKey = normalizeTeamName(home);
+  const awayKey = normalizeTeamName(away);
+  if (!homeKey || !awayKey || homeKey === awayKey) return '';
+  return `${homeKey}|${awayKey}`;
 }
 
 function bigrams(value: string): Set<string> {

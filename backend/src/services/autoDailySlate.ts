@@ -8,7 +8,7 @@ import {
   type LineSide,
   type TotalSide,
 } from './marketConsensus';
-import { normalizeTeamName, teamNameSimilarity } from '../utils/teamMatch';
+import { canonicalFixtureKey, normalizeTeamName, teamNameSimilarity } from '../utils/teamMatch';
 import { normalizeMyanmarOddsRaw } from '../utils/myanmarOdds';
 import { footballDayStart, footballDayEnd, bettingCycleLabel } from '../utils/bettingDay';
 import { getMatchFormContext, type TeamFormSummary } from './teamForm';
@@ -630,14 +630,15 @@ export async function fetchSlateFixtures(now: Date): Promise<SlateFetchResult> {
 type PublishedMatchRef = { homeTeam: string; awayTeam: string; kickoff: Date };
 
 async function alreadyPublishedMatches(reference: Date): Promise<PublishedMatchRef[]> {
-  const start = footballDayStart(reference);
-  const end = footballDayEnd(reference);
+  const start = new Date(footballDayStart(reference).getTime() - 24 * 60 * 60 * 1000);
+  const end = new Date(footballDayEnd(reference).getTime() + 24 * 60 * 60 * 1000);
   // Only skip when a PUBLISHED prediction already exists (not merely a match row).
+  // Include a full day on both sides so provider kickoff drift can never create
+  // a duplicate between FREE and VIP rows.
   const rows = await prisma.prediction.findMany({
     where: {
-      publishedAt: { not: undefined },
       isSkipped: false,
-      match: { kickoff: { gte: start, lte: end } },
+      match: { archivedAt: null, kickoff: { gte: start, lte: end } },
     },
     include: { match: { select: { homeTeam: true, awayTeam: true, kickoff: true } } },
   });
@@ -659,6 +660,9 @@ function sameFixture(
   bAway: string,
   bKickoff: Date | string
 ): boolean {
+  const canonicalA = canonicalFixtureKey(aHome, aAway);
+  const canonicalB = canonicalFixtureKey(bHome, bAway);
+  if (canonicalA && canonicalB && canonicalA === canonicalB) return true;
   if (!isSameFootballDay(aKickoff, bKickoff)) return false;
   const homeScore = teamNameSimilarity(aHome, bHome);
   const awayScore = teamNameSimilarity(aAway, bAway);
@@ -825,7 +829,10 @@ export async function runAutoSlate(
     // Dedupe against DB and within the incoming batch using fuzzy team matching
     // (normalizes provider naming drift like "Ajax Amsterdam" vs "AFC Ajax").
     const incoming: SlateFixture[] = [];
+    const seenCanonical = new Set<string>();
     for (const fixture of fetched.fixtures) {
+      const key = canonicalFixtureKey(fixture.homeTeam, fixture.awayTeam);
+      if (key && seenCanonical.has(key)) continue;
       if (isAlreadyPublished(fixture, publishedMatches)) continue;
       const duplicate = incoming.find((item) =>
         sameFixture(item.homeTeam, item.awayTeam, item.kickoff, fixture.homeTeam, fixture.awayTeam, fixture.kickoff)
@@ -834,6 +841,7 @@ export async function runAutoSlate(
         if (fixture.consensus && !duplicate.consensus) Object.assign(duplicate, fixture);
         continue;
       }
+      if (key) seenCanonical.add(key);
       incoming.push(fixture);
       if (incoming.length >= SLATE_MAX_FIXTURES) break;
     }
@@ -853,8 +861,27 @@ export async function runAutoSlate(
       if (/(championship|eredivisie|primeira|liga mx|brasileirao|mls|major league soccer|saudi|j1|serie b|la liga 2)/.test(l)) return 2;
       return 1;
     };
+    const probabilityStrength = (f: SlateFixture) => {
+      const implied = f.consensus?.implied;
+      if (!implied || implied.home + implied.draw + implied.away <= 0) return 0;
+      const doubleChance = Math.max(implied.home + implied.draw, implied.draw + implied.away);
+      const oddsMargin = Math.abs(implied.home - implied.away);
+      const form = f.consensus?.form;
+      const homePpg = form?.home?.played ? (form.home.wins * 3 + form.home.draws) / form.home.played : null;
+      const awayPpg = form?.away?.played ? (form.away.wins * 3 + form.away.draws) / form.away.played : null;
+      const formAgrees = homePpg !== null && awayPpg !== null &&
+        ((implied.home > implied.away && homePpg - awayPpg >= 0.6) ||
+          (implied.away > implied.home && awayPpg - homePpg >= 0.6));
+      return (doubleChance >= 0.72 ? 2 : doubleChance >= 0.65 ? 1 : 0) +
+        (oddsMargin >= 0.12 ? 1 : 0) +
+        (formAgrees ? 1 : 0);
+    };
     const rankedForGroq = [...incoming]
-      .map((fixture, idx) => ({ fixture, idx, score: scoreHeadline(fixture) + (fixture.consensus ? 0.5 : 0) }))
+      .map((fixture, idx) => ({
+        fixture,
+        idx,
+        score: scoreHeadline(fixture) + probabilityStrength(fixture) + (fixture.consensus ? 0.5 : 0),
+      }))
       .sort((a, b) => b.score - a.score || a.idx - b.idx)
       .slice(0, 15)
       .map((x) => x.idx);

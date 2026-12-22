@@ -65,7 +65,9 @@ function reconcileSpecialMarkets(prediction: any) {
 
     const goalDiff = Math.abs(home - away);
     const total = home + away;
-    if (goalDiff === 0) best = btts === 'Yes' ? 'BTTS' : 'DOUBLE_CHANCE';
+    const dominant = goalDiff >= 2 && Math.min(home, away) === 0 && (Math.max(home, away) === 2 || Math.max(home, away) === 3);
+    if (best === 'HT_FT' && dominant && Number(prediction.confidence ?? 0) >= 90) best = 'HT_FT';
+    else if (goalDiff === 0) best = btts === 'Yes' ? 'BTTS' : 'DOUBLE_CHANCE';
     else if (goalDiff >= 2) best = 'DOUBLE_CHANCE';
     else if (total >= 3 && btts === 'Yes') best = 'BTTS';
     else best = 'DOUBLE_CHANCE';

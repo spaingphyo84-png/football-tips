@@ -1,4 +1,4 @@
-import { normalizeTeamName, teamNameSimilarity } from '../src/utils/teamMatch';
+import { canonicalFixtureKey, normalizeTeamName, teamNameSimilarity } from '../src/utils/teamMatch';
 
 describe('fuzzy team-name matching', () => {
   it('strips common club abbreviations and punctuation', () => {
@@ -22,5 +22,21 @@ describe('fuzzy team-name matching', () => {
   it('scores genuinely different clubs low', () => {
     expect(teamNameSimilarity('Yangon United', 'Shan United')).toBeLessThan(0.58);
     expect(teamNameSimilarity('Manchester City', 'Manchester United')).toBeLessThan(0.58);
+  });
+
+  it('strips club qualifiers and suffixes for canonical dedupe', () => {
+    expect(normalizeTeamName('AFC Ajax')).toBe('ajax');
+    expect(normalizeTeamName('CD Alavés')).toBe('alaves');
+    expect(normalizeTeamName('Ipswich Town')).toBe('ipswich');
+    expect(normalizeTeamName('Manchester City')).toBe('manchestercity');
+    expect(normalizeTeamName('Manchester United')).toBe('manchesterunited');
+  });
+
+  it('resolves cross-provider naming drift to the exact same canonical match key', () => {
+    expect(canonicalFixtureKey('Sporting Clube de Portugal', 'GD Estoril Praia'))
+      .toBe(canonicalFixtureKey('Sporting CP', 'Estoril'));
+    expect(canonicalFixtureKey('Sporting Clube de Portugal', 'GD Estoril Praia')).toBe('sporting|estoril');
+    expect(canonicalFixtureKey('Manchester City', 'Liverpool FC'))
+      .not.toBe(canonicalFixtureKey('Manchester United', 'Liverpool'));
   });
 });

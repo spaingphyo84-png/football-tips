@@ -7,7 +7,13 @@ import {
   resolveMarketConsensus,
   type MarketConsensus,
 } from './marketConsensus';
-import { applyMarketAlignment, type AlignedDraft, type DraftLike } from '../utils/marketAlignment';
+import {
+  applyMarketAlignment,
+  consensusSide,
+  formSide,
+  type AlignedDraft,
+  type DraftLike,
+} from '../utils/marketAlignment';
 
 export interface AiDraftInput {
   league: string;
@@ -43,6 +49,8 @@ export interface SpecialMarkets {
 }
 
 const PREDICTION_MAX_TOKENS = 4096;
+const BTTS_BEST_MIN_RATE = 0.7;
+const HT_FT_BEST_MIN_CONFIDENCE = 90;
 
 const TIP_TYPES = [
   'HOME_WIN',
@@ -55,10 +63,14 @@ const TIP_TYPES = [
   'ASIAN_HANDICAP',
 ];
 
-const SYSTEM_PROMPT = `You are a football prediction analyst for a Myanmar tips platform.
-INTERNATIONAL MARKET CONSENSUS IS THE HIGHEST-PRIORITY SIGNAL: ESPN bookmaker 1X2, Asian handicap and Over/Under 2.5 implied probabilities plus football-data.org team form are supplied in the user prompt.
-Your pick MUST follow the international consensus, the last-5 goals/form, and the 555Mix Myanmar line. Never back an underdog or an inflated Over when international bookmakers favour the opposite side.
-Only a pick where international odds, team form and the 555Mix line all point to the exact same side may be high confidence. Otherwise keep it normal.
+const SYSTEM_PROMPT = `You are a football prediction analyst for a Myanmar tips platform whose goal is MAXIMIZING REAL-WORLD WIN RATE, not chasing high odds.
+GROUND EVERY PICK IN REAL EVIDENCE: the user prompt supplies last-5 results (W/D/L), goals scored/conceded averages, league position and international bookmaker de-vig implied probabilities (1X2, Double Chance, Asian handicap, Over/Under). Use those exact numbers; never invent stats.
+HIGHEST-PROBABILITY OUTCOME ONLY: avoid risky longshots, underdog upsets and coin-flip picks. Favour the outcome with the highest combined bookmaker + form probability:
+- Safe Double Chance 1X (home win or draw) or X2 (away win or draw) when one side has a clear form/odds advantage. 1X/X2 wins on BOTH a win and a draw.
+- Clear favourite level / small Asian handicap (-0.5 / -1, Myanmar "=" / "0" / "1 -50" only when form and odds confirm the favourite can win by 1+).
+- High-probability Over/Under 2.5 lines ONLY when recent scoring/conceding form and bookmaker Over/Under implied probability agree.
+Never back an underdog or an inflated Over when international bookmakers favour the opposite side.
+Only a pick where international odds, team form and the 555Mix line all point to the exact same side may be high confidence (85-92). Otherwise keep it normal (65-74).
 Understand Myanmar odds for Body (Asian handicap) and Goal Total. Whitespace around signs is ignored and "=" means goal line 0.
 - "= -85"/"=-85" => line 0, -85% exact-line modifier. "= +30" => line 0, +30%.
 - "1 -80" => line 1, -80%. "2 +95" => line 2, +95%. Integer before +/- is the goal line.
@@ -96,7 +108,10 @@ SPECIAL MARKETS (must include ALL 3 for every match):
   1) Double Chance: "1X (Home or Draw)", "X2 (Draw or Away)", or "12 (Home or Away)"
   2) BTTS: "Yes (GG)" or "No (NG)"
   3) HT/FT: e.g. "1/1", "X/1", "X/2", "2/2", "X/X", "2/1"
-- Then choose the single highest-probability safest option as bestSpecialMarket.
+- Choose bestSpecialMarket (the ★ BEST pick) by STRICT WIN-RATE PRIORITY:
+  1) DOUBLE_CHANCE ("1X (Home or Draw)" when home is favoured or unbeaten at home, "X2 (Draw or Away)" when away is favoured) — this is the ★ BEST default whenever one side has a clear form/odds advantage, because it wins on a win OR a draw.
+  2) BTTS only when both teams' recent scoring/conceding stats confirm the provided estimated BTTS rate is >= 70%; otherwise NEVER choose BTTS as ★ BEST.
+  3) HT_FT ONLY for a dominant heavy favourite with confidence >= 90 and a projected 2-0 or 3-0 win (Home "1/1" or Away "2/2"); NEVER choose HT_FT otherwise.
 
 Return ONLY a JSON object with keys:
   "tipType" one of ${TIP_TYPES.join(', ')}
@@ -111,6 +126,65 @@ Return ONLY a JSON object with keys:
   "bestSpecialMarket" one of DOUBLE_CHANCE, BTTS, HT_FT
 Return valid JSON only. No markdown fences. Never write long analysis.`;
 
+interface ProbabilityEvidence {
+  favoriteSide: 'HOME' | 'AWAY' | null;
+  doubleChance: '1X (Home or Draw)' | 'X2 (Draw or Away)';
+  p1X: number | null;
+  pX2: number | null;
+  clearAdvantage: boolean;
+  bttsRate: number | null;
+}
+
+function estimateBttsRate(consensus: MarketConsensus | null, goal: NormalizedMyanmarOdds | null): number | null {
+  const home = consensus?.form?.home;
+  const away = consensus?.form?.away;
+  if (home?.played && away?.played && home.avgScored > 0 && away.avgScored > 0) {
+    const lambdaHome = (home.avgScored + away.avgConceded) / 2;
+    const lambdaAway = (away.avgScored + home.avgConceded) / 2;
+    if (lambdaHome > 0 && lambdaAway > 0) {
+      return (1 - Math.exp(-lambdaHome)) * (1 - Math.exp(-lambdaAway));
+    }
+  }
+  if (!goal) return null;
+  const expected = goal.goalLine + (goal.modifierPct ?? 0) / 100;
+  if (expected <= 0) return null;
+  const lambda = expected / 2;
+  return (1 - Math.exp(-lambda)) ** 2;
+}
+
+function probabilityEvidence(input: AiDraftInput, goal: NormalizedMyanmarOdds | null): ProbabilityEvidence {
+  const consensus = input.marketConsensus ?? null;
+  const implied = consensus?.implied;
+  const p1X = implied && implied.home + implied.draw + implied.away > 0 ? implied.home + implied.draw : null;
+  const pX2 = implied && implied.home + implied.draw + implied.away > 0 ? implied.draw + implied.away : null;
+  const marketSide = consensusSide(consensus);
+  const strongForm = formSide(consensus, true);
+  const oddsFavorite = implied?.home != null && implied?.away != null && Math.abs(implied.home - implied.away) >= 0.12
+    ? (implied.home > implied.away ? 'HOME' : 'AWAY')
+    : null;
+  const favoriteSide: 'HOME' | 'AWAY' | null =
+    input.favoriteSide === 'HOME' || input.favoriteSide === 'AWAY'
+      ? input.favoriteSide
+      : marketSide === 'HOME' || marketSide === 'AWAY'
+        ? marketSide
+        : oddsFavorite;
+  const doubleChance: ProbabilityEvidence['doubleChance'] =
+    favoriteSide === 'AWAY' && !(consensus?.form?.home?.played && consensus.form.home.losses === 0 && (p1X ?? 0) >= (pX2 ?? 0))
+      ? 'X2 (Draw or Away)'
+      : '1X (Home or Draw)';
+  const doubleChanceProb = doubleChance.startsWith('1X') ? p1X : pX2;
+  const clearOddsEdge = p1X != null && pX2 != null && Math.max(p1X, pX2) >= 0.68;
+  const clearFormEdge = Boolean(strongForm && strongForm === marketSide && marketSide !== null);
+  return {
+    favoriteSide,
+    doubleChance,
+    p1X,
+    pX2,
+    clearAdvantage: clearOddsEdge || Boolean(oddsFavorite) || clearFormEdge,
+    bttsRate: estimateBttsRate(consensus, goal),
+  };
+}
+
 function buildUserPrompt(
   input: AiDraftInput,
   body: NormalizedMyanmarOdds | null,
@@ -120,6 +194,8 @@ function buildUserPrompt(
   const favTeam = fav === 'HOME' ? input.homeTeam : fav === 'AWAY' ? input.awayTeam : null;
   const underdogTeam = fav === 'HOME' ? input.awayTeam : fav === 'AWAY' ? input.homeTeam : null;
   const consensusText = formatConsensusForPrompt(input.marketConsensus ?? null);
+  const evidence = probabilityEvidence(input, goal);
+  const pct = (value: number | null) => (value == null ? 'n/a' : `${Math.round(value * 100)}%`);
   return [
     `League: ${input.league}`,
     `Match: ${input.homeTeam} (home) vs ${input.awayTeam} (away)`,
@@ -141,7 +217,12 @@ function buildUserPrompt(
     consensusText
       ? `INTERNATIONAL MARKET CONSENSUS (source: ESPN scoreboard odds + football-data.org form):\n${consensusText}`
       : 'INTERNATIONAL MARKET CONSENSUS: unavailable. Do not use 85-92 confidence; keep normal 65-74 and follow the safer market side.',
-    'HARD RULE: pick only the side supported by the international consensus. Never choose an underdog or an inflated Over against it. Only use 85-92 when consensus odds, team form and the 555Mix line all point to the exact same side. NEVER pick Over on high goal lines (3+20/3.5/4-/4+ or goalLine >= 3): on inflated totals (>=3.25) strongly favor UNDER or a sharp Body Handicap (= / -50). Only pick Over on low 2.0-2.75 lines with strong attacking form. Never make a heavy 1+/1.5/2+ body handicap a high-confidence pick.',
+    'REAL-WORLD WIN-RATE EVIDENCE (computed from last-5 form + bookmaker implied probabilities):',
+    `- Double Chance implied probability: 1X ${pct(evidence.p1X)}, X2 ${pct(evidence.pX2)}; safest DC side: ${evidence.doubleChance}`,
+    `- Favoured side: ${evidence.favoriteSide ?? 'unclear'}; clear form/odds advantage: ${evidence.clearAdvantage ? 'YES' : 'NO'}`,
+    `- Estimated BTTS rate from recent goals scored/conceded: ${pct(evidence.bttsRate)} (BTTS may be ★ BEST only if >= 70%)`,
+    '- ★ BEST priority: DOUBLE_CHANCE (1X/X2) whenever one side has a clear form/odds advantage; BTTS ONLY when the estimated BTTS rate is >= 70%; HT_FT ONLY for a dominant favourite with confidence >= 90 and projected 2-0/3-0.',
+    'HARD RULE: pick only the highest-probability side supported by the international consensus. Never choose a risky longshot, underdog or inflated Over against it. Only use 85-92 when consensus odds, team form and the 555Mix line all point to the exact same side. NEVER pick Over on high goal lines (3+20/3.5/4-/4+ or goalLine >= 3): on inflated totals (>=3.25) strongly favor UNDER or a sharp Body Handicap (= / -50). Only pick Over on low 2.0-2.75 lines with strong attacking form. Never make a heavy 1+/1.5/2+ body handicap a high-confidence pick.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -185,39 +266,61 @@ function normalizeSpecialMarketType(value: unknown): 'DOUBLE_CHANCE' | 'BTTS' | 
   return BEST_SPECIAL_MARKET_TYPES.includes(raw as any) ? (raw as any) : null;
 }
 
+function isDominantScore(score: { home: number; away: number } | null): boolean {
+  if (!score) return false;
+  const winnerGoals = Math.max(score.home, score.away);
+  const loserGoals = Math.min(score.home, score.away);
+  return Math.abs(score.home - score.away) >= 2 && loserGoals === 0 && (winnerGoals === 2 || winnerGoals === 3);
+}
+
+function selectBestSpecialMarket(params: {
+  requested?: BestSpecialMarketType | null;
+  score: { home: number; away: number } | null;
+  bttsRate: number | null;
+  confidence: number;
+  clearAdvantage: boolean;
+}): BestSpecialMarketType {
+  if (
+    params.requested === 'HT_FT' &&
+    isDominantScore(params.score) &&
+    params.confidence >= HT_FT_BEST_MIN_CONFIDENCE
+  ) return 'HT_FT';
+  if (params.clearAdvantage) return 'DOUBLE_CHANCE';
+  if (
+    params.bttsRate != null &&
+    params.bttsRate >= BTTS_BEST_MIN_RATE &&
+    params.score &&
+    params.score.home > 0 &&
+    params.score.away > 0 &&
+    (params.requested === 'BTTS' || !params.clearAdvantage)
+  ) return 'BTTS';
+  return 'DOUBLE_CHANCE';
+}
+
 function defaultSpecialMarkets(
   input: AiDraftInput,
   body: NormalizedMyanmarOdds | null,
   goal: NormalizedMyanmarOdds | null,
   selectedSide: 'HOME' | 'AWAY' | 'OVER' | 'UNDER' | 'DRAW' | null
 ): SpecialMarkets {
-  const favSide = input.favoriteSide === 'AWAY' ? 'AWAY' : 'HOME';
-  const underdogIsSafe = body ? body.goalLine === 0 : false;
+  const evidence = probabilityEvidence(input, goal);
+  const favSide = evidence.favoriteSide ?? (input.favoriteSide === 'AWAY' ? 'AWAY' : 'HOME');
   const expectedGoals = (goal?.goalLine ?? 2) + (goal?.modifierPct ?? 0) / 100;
 
-  let doubleChance = favSide === 'AWAY' ? 'X2 (Draw or Away)' : '1X (Home or Draw)';
+  let doubleChance = evidence.doubleChance;
   if (selectedSide === 'HOME') doubleChance = '1X (Home or Draw)';
   if (selectedSide === 'AWAY') doubleChance = 'X2 (Draw or Away)';
-  if (selectedSide === 'DRAW') doubleChance = favSide === 'AWAY' ? 'X2 (Draw or Away)' : '1X (Home or Draw)';
-  if (underdogIsSafe && selectedSide !== 'AWAY' && selectedSide !== 'HOME') {
-    // level line: keep favourite protection
-    doubleChance = favSide === 'AWAY' ? 'X2 (Draw or Away)' : '1X (Home or Draw)';
-  }
 
-  const btts = expectedGoals >= 2.45 ? 'Yes (GG)' : 'No (NG)';
+  const btts = evidence.bttsRate != null
+    ? (evidence.bttsRate >= BTTS_BEST_MIN_RATE ? 'Yes (GG)' : 'No (NG)')
+    : (expectedGoals >= 2.45 ? 'Yes (GG)' : 'No (NG)');
 
   let htFt = '1/1';
-  if (selectedSide === 'AWAY' || favSide === 'AWAY') htFt = 'X/2';
+  if (selectedSide === 'AWAY' || favSide === 'AWAY') htFt = expectedGoals <= 2.2 ? '2/2' : 'X/2';
   if (selectedSide === 'HOME' || favSide === 'HOME') htFt = expectedGoals <= 2.2 ? '1/1' : 'X/1';
-  if (selectedSide === 'AWAY') htFt = expectedGoals <= 2.2 ? '2/2' : 'X/2';
   if (selectedSide === 'DRAW') htFt = 'X/X';
 
-  // Best: DC safest when fav/level line, BTTS when goal signal strong, HT/FT when very one-sided low-total.
-  let best: BestSpecialMarketType = 'DOUBLE_CHANCE';
-  if (expectedGoals >= 2.7 || expectedGoals <= 1.8) best = 'BTTS';
-  if (underdogIsSafe || selectedSide === 'HOME' || selectedSide === 'AWAY') best = 'DOUBLE_CHANCE';
-
-  return { doubleChance, btts, htFt, best };
+  return { doubleChance, btts, htFt, best: 'DOUBLE_CHANCE' };
 }
 
 function normalizeDoubleChance(value: unknown, fallback: string): string {
@@ -358,13 +461,24 @@ export function reconcileSpecialMarkets(input: {
   specialHtFt?: string | null;
   bestSpecialMarketType?: string | null;
   favoriteSide?: 'HOME' | 'AWAY' | '' | null;
+  marketConsensus?: MarketConsensus | null;
+  confidence?: number;
+  goalTotalRaw?: string | null;
 }): SpecialMarkets {
   const score = parseScore(input.predictedScore);
-  const fav = input.favoriteSide === 'AWAY' ? 'AWAY' : 'HOME';
-  let dc = normalizeDoubleChance(input.specialDoubleChance, fav === 'AWAY' ? 'X2 (Draw or Away)' : '1X (Home or Draw)');
+  const goal = input.goalTotalRaw ? parseMyanmarOdds(input.goalTotalRaw) : null;
+  const evidence = probabilityEvidence({
+    league: '',
+    homeTeam: '',
+    awayTeam: '',
+    favoriteSide: input.favoriteSide ?? undefined,
+    marketConsensus: input.marketConsensus ?? null,
+  }, goal);
+  const fav = evidence.favoriteSide ?? (input.favoriteSide === 'AWAY' ? 'AWAY' : 'HOME');
+  let dc = normalizeDoubleChance(input.specialDoubleChance, evidence.doubleChance);
   let btts = normalizeBtts(input.specialBtts, 'No (NG)');
   let htft = normalizeHtFt(input.specialHtFt, fav === 'AWAY' ? 'X/2' : '1/1');
-  let best = normalizeBestSpecialMarket(input.bestSpecialMarketType, 'DOUBLE_CHANCE');
+  const requested = normalizeBestSpecialMarket(input.bestSpecialMarketType, 'DOUBLE_CHANCE');
 
   if (score) {
     const { home, away } = score;
@@ -374,7 +488,7 @@ export function reconcileSpecialMarkets(input: {
     // Double chance must match full-time result.
     if (home > away) dc = '1X (Home or Draw)';
     else if (away > home) dc = 'X2 (Draw or Away)';
-    else dc = fav === 'AWAY' ? 'X2 (Draw or Away)' : '1X (Home or Draw)';
+    else dc = evidence.doubleChance;
 
     // HT/FT must align with full-time result.
     if (home > away) htft = home >= 2 && away === 0 ? '1/1' : 'X/1';
@@ -382,16 +496,13 @@ export function reconcileSpecialMarkets(input: {
     else htft = home === 0 && away === 0 ? 'X/X' : '1/X';
   }
 
-  // Best market: prefer DC when clear fav, BTTS only when score supports it clearly, HT/FT otherwise.
-  if (score) {
-    const { home, away } = score;
-    const goalDiff = Math.abs(home - away);
-    const total = home + away;
-    if (goalDiff === 0) best = btts === 'Yes (GG)' ? 'BTTS' : 'DOUBLE_CHANCE';
-    else if (goalDiff >= 2) best = 'DOUBLE_CHANCE';
-    else if (total >= 3 && btts === 'Yes (GG)') best = 'BTTS';
-    else best = 'DOUBLE_CHANCE';
-  }
+  const best = selectBestSpecialMarket({
+    requested,
+    score,
+    bttsRate: estimateBttsRate(input.marketConsensus ?? null, goal),
+    confidence: input.confidence ?? 68,
+    clearAdvantage: evidence.clearAdvantage,
+  });
 
   return { doubleChance: dc, btts, htFt: htft, best };
 }
@@ -452,6 +563,9 @@ function normalizeDraft(
     specialHtFt: htFt,
     bestSpecialMarketType: best,
     favoriteSide: input?.favoriteSide ?? null,
+    marketConsensus: input?.marketConsensus ?? null,
+    confidence,
+    goalTotalRaw: input?.goalTotalRaw ?? null,
   });
   const specialPick = pickForBest(reconciled);
 
@@ -600,9 +714,17 @@ function buildDeterministicDraft(
   let confidence = 68;
   let selectedSide: 'HOME' | 'AWAY' | 'OVER' | 'UNDER' | null = homeGoals >= awayGoals ? 'HOME' : 'AWAY';
 
+  const oddsFavorite: 'HOME' | 'AWAY' | null =
+    consensus?.implied.home != null && consensus?.implied.away != null &&
+    Math.abs(consensus.implied.home - consensus.implied.away) >= 0.12
+      ? (consensus.implied.home > consensus.implied.away ? 'HOME' : 'AWAY')
+      : null;
+
   if (body) {
     tipType = 'ASIAN_HANDICAP';
-    const favoredIsHome = input.favoriteSide === 'AWAY' ? false : (input.favoriteSide === 'HOME' ? true : diff >= 0);
+    const favoredIsHome = oddsFavorite
+      ? oddsFavorite === 'HOME'
+      : input.favoriteSide === 'AWAY' ? false : (input.favoriteSide === 'HOME' ? true : diff >= 0);
     const favTeam = favoredIsHome ? input.homeTeam : input.awayTeam;
     const dogTeam = favoredIsHome ? input.awayTeam : input.homeTeam;
     const line = body.goalLine;
@@ -624,7 +746,7 @@ function buildDeterministicDraft(
       return mod < 0; // exact line: minus-modifier helps underdog
     };
 
-    let pickUnderdog = supportsUnderdog(homeGoals, awayGoals) && !supportsFavorite(homeGoals, awayGoals);
+    let pickUnderdog = !oddsFavorite && supportsUnderdog(homeGoals, awayGoals) && !supportsFavorite(homeGoals, awayGoals);
     // if neither clearly supported (level line), prefer stronger side by diff
     if (!supportsFavorite(homeGoals, awayGoals) && !supportsUnderdog(homeGoals, awayGoals)) {
       pickUnderdog = favoredIsHome ? (diff < -0.2) : (diff > 0.2);
@@ -677,6 +799,9 @@ function buildDeterministicDraft(
     specialHtFt: baseSpecial.htFt,
     bestSpecialMarketType: baseSpecial.best,
     favoriteSide: input.favoriteSide ?? null,
+    marketConsensus: input.marketConsensus ?? null,
+    confidence: conf,
+    goalTotalRaw: input.goalTotalRaw ?? null,
   });
 
   const base: DraftLike = {
