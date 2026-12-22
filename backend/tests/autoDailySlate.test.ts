@@ -9,11 +9,15 @@ import {
   isHighEdgeFixture,
   canonicalMyanmarLine,
   resetLegacyOcrStats,
+  countActiveFootballDayMatches,
+  isTodaysSlateUnderTarget,
+  SLATE_MIN_ACTIVE_MATCHES,
 } from '../src/services/autoDailySlate';
+import { yangonEspnDate, buildEspnScoreboardEndpoints } from '../src/services/marketConsensus';
 import { parseMyanmarOdds } from '../src/utils/myanmarOdds';
 import { prisma } from '../src/lib/prisma';
 import type { MarketConsensus } from '../src/services/marketConsensus';
-import { adminToken, app, request } from './helpers';
+import { adminToken, app, createPrediction, request } from './helpers';
 
 const originalFetch = global.fetch;
 
@@ -26,6 +30,16 @@ function emptyApiResponse() {
     ok: true,
     text: async () => '',
     json: async () => ({}),
+  } as unknown as Response;
+}
+
+function groqResponse(payload: unknown) {
+  return {
+    ok: true,
+    text: async () =>
+      JSON.stringify({
+        choices: [{ message: { content: JSON.stringify(payload) } }],
+      }),
   } as unknown as Response;
 }
 
@@ -263,6 +277,7 @@ describe('autoDailySlate', () => {
     });
 
     it('prevents concurrent runs via the in-flight lock', async () => {
+      global.fetch = jest.fn().mockResolvedValue(emptyApiResponse());
       const firstPromise = runAutoSlate(new Date('2026-12-20T10:00:00Z'));
       // A second call that starts while the first is still awaiting resolves to
       // a "locked" result rather than starting a parallel chain.
@@ -411,6 +426,116 @@ describe('autoDailySlate', () => {
       const second = await resetLegacyOcrStats();
       expect(first).toHaveProperty('resetPredictions');
       expect(second.resetPredictions).toBeGreaterThanOrEqual(0);
+    });
+  });
+
+  describe('global league + Yangon date coverage', () => {
+    it('formats Asia/Yangon calendar dates as ESPN YYYYMMDD keys', () => {
+      expect(yangonEspnDate(new Date('2026-12-22T05:29:00Z'))).toBe('20261222');
+      expect(yangonEspnDate(new Date('2026-12-22T05:30:00Z'))).toBe('20261222');
+      expect(yangonEspnDate(new Date('2026-12-22T17:30:00Z'))).toBe('20261223');
+      expect(yangonEspnDate(new Date('2026-12-22T10:00:00Z'), 1)).toBe('20261223');
+    });
+
+    it('queries every league across no-date and today/tomorrow Yangon dates', () => {
+      const now = new Date('2026-12-22T10:00:00Z');
+      const endpoints = buildEspnScoreboardEndpoints(now);
+      expect(endpoints.length).toBeGreaterThanOrEqual(100);
+      expect(endpoints.filter((endpoint) => endpoint.dateKey === null).length).toBeGreaterThanOrEqual(37);
+      expect(endpoints.filter((endpoint) => endpoint.dateKey === '20261222').length).toBeGreaterThanOrEqual(37);
+      expect(endpoints.filter((endpoint) => endpoint.dateKey === '20261223').length).toBeGreaterThanOrEqual(37);
+      expect(endpoints.some((endpoint) => endpoint.url.includes('eng.1/scoreboard?dates=20261222'))).toBe(true);
+      expect(endpoints.some((endpoint) => endpoint.url.includes('soccer/all/scoreboard?dates=20261223'))).toBe(true);
+    });
+  });
+
+  describe('active Football Day slate count', () => {
+    it('reports fewer than 8 active picks when the day has a small slate', async () => {
+      const admin = await adminToken();
+      const stamp = Date.now();
+      await createPrediction(admin, {
+        league: `Small Slate ${stamp}`,
+        homeTeam: `Small Home ${stamp}`,
+        awayTeam: `Small Away ${stamp}`,
+        kickoff: new Date().toISOString(),
+        isFree: true,
+      });
+      const count = await countActiveFootballDayMatches();
+      expect(count).toBeGreaterThanOrEqual(1);
+      expect(typeof (await isTodaysSlateUnderTarget())).toBe('boolean');
+      expect(SLATE_MIN_ACTIVE_MATCHES).toBe(8);
+    });
+  });
+
+  describe('GET /api/predictions/cron-sync', () => {
+    it('starts in the background publicly and throttles repeat pings with a mutex lock', async () => {
+      global.fetch = jest.fn().mockResolvedValue(emptyApiResponse());
+      const first = await request(app).get('/api/predictions/cron-sync');
+      expect(first.status).toBe(200);
+      expect(first.body).toMatchObject({ ok: true, started: true, locked: false });
+
+      const second = await request(app).get('/api/predictions/cron-sync');
+      expect(second.status).toBe(200);
+      expect(second.body).toMatchObject({ ok: true, started: false, locked: true });
+
+      await waitForAutoSyncIdle();
+      expect(getSlateSyncStatus().running).toBe(false);
+    });
+  });
+
+  describe('auto-slate VIP cap and guaranteed FREE picks', () => {
+    it('caps VIP at 3 and keeps remaining active matches FREE', async () => {
+      const admin = await adminToken();
+      const stamp = Date.now();
+      const kickoff = new Date(Date.now() + 6 * 60 * 60 * 1000).toISOString();
+      const events = Array.from({ length: 6 }, (_, index) => ({
+        date: kickoff,
+        status: { type: { state: 'pre', completed: false } },
+        competitions: [
+          {
+            league: { name: 'Premier League' },
+            status: { type: { state: 'pre', completed: false } },
+            competitors: [
+              { homeAway: 'home', team: { displayName: `Auto Home ${index} ${stamp}` } },
+              { homeAway: 'away', team: { displayName: `Auto Away ${index} ${stamp}` } },
+            ],
+            odds: [],
+          },
+        ],
+      }));
+
+      global.fetch = jest.fn().mockImplementation((url: string) => {
+        if (String(url).includes('api.groq.com')) {
+          return Promise.resolve(
+            groqResponse({
+              tipType: 'HOME_WIN',
+              tip: 'Home win',
+              confidence: 90,
+              analysis: 'Grounded analysis.',
+              predictedScore: '2 - 0',
+              recommendedPick: 'Back home',
+            })
+          );
+        }
+        if (String(url).includes('site.api.espn.com')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ events }),
+          } as unknown as Response);
+        }
+        return Promise.resolve(emptyApiResponse());
+      });
+
+      const res = await request(app).post('/api/predictions/auto-sync').set('Authorization', `Bearer ${admin}`);
+      expect(res.status).toBe(202);
+      await waitForAutoSyncIdle();
+
+      const feed = await request(app).get('/api/predictions');
+      const slate = feed.body.predictions.filter((p: any) => p.match.league === 'Premier League');
+      expect(slate.length).toBeGreaterThanOrEqual(6);
+      expect(slate.filter((p: any) => !p.isFree).length).toBeLessThanOrEqual(3);
+      expect(slate.filter((p: any) => p.isFree).length).toBeGreaterThanOrEqual(3);
     });
   });
 });

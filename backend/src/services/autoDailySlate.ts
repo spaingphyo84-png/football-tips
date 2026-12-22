@@ -29,17 +29,21 @@ import { getMatchFormContext, type TeamFormSummary } from './teamForm';
  */
 
 export const SLATE_MAX_FIXTURES = 40;
+/** Minimum active published matches for the current Myanmar Football Day. */
+export const SLATE_MIN_ACTIVE_MATCHES = 8;
+/** Preferred daily target: 3 VIP + 12-32 FREE. */
+export const SLATE_TARGET_FIXTURES = 15;
 
 /** Rolling window (hours) used instead of the server clock to keep the slate fresh. */
-export const SLATE_UPCOMING_WINDOW_HOURS = 48;
+export const SLATE_UPCOMING_WINDOW_HOURS = 36;
 
 const MAJOR_LEAGUE_KEYWORDS = [
   'premier league','la liga','laliga','serie a','bundesliga','ligue 1','champions league','europa league','conference league',
   'championship','league one','league two','eredivisie','primeira','belgian pro','pro league','super lig','scottish premiership',
-  'greek super','austrian bundesliga','swiss super','superliga','eliteserien','allsvenskan',
-  'copa del rey','coppa italia','coupe de france','dfb pokal','fa cup','efl cup','league cup',
+  'scottish championship','greek super','austrian bundesliga','swiss super','superliga','eliteserien','allsvenskan',
+  'copa del rey','coppa italia','coupe de france','dfb pokal','fa cup','efl cup','league cup','supercoppa','super cup',
   'major league soccer','mls','liga mx','brasileirao','serie a brazil','argentine','primera division',
-  'saudi pro','j1 league','j.league','k league','a-league',
+  'saudi pro','j1 league','j.league','k league','a-league','indian super league',
   'sudamericana','libertadores','concacaf','caf champions','afc champions'
 ];
 
@@ -164,11 +168,43 @@ export async function isTodaysSlateEmpty(now: Date = new Date()): Promise<boolea
   return count === 0;
 }
 
+/** Number of active published picks in the current 12:00 PM -> 11:59 AM MMT Football Day. */
+export async function countActiveFootballDayMatches(now: Date = new Date()): Promise<number> {
+  const start = footballDayStart(now);
+  const end = footballDayEnd(now);
+  return prisma.prediction.count({
+    where: {
+      isSkipped: false,
+      match: {
+        archivedAt: null,
+        status: { notIn: ['FINISHED', 'VOID'] },
+        kickoff: { gte: start, lte: end },
+      },
+    },
+  });
+}
+
+/** True when today's Football Day has fewer than 8 active published matches. */
+export async function isTodaysSlateUnderTarget(now: Date = new Date()): Promise<boolean> {
+  return (await countActiveFootballDayMatches(now)) < SLATE_MIN_ACTIVE_MATCHES;
+}
+
 /** True when a league name looks like a top-tier competition worth auto-picking. */
 export function isMajorLeague(league: string): boolean {
   const label = league.toLowerCase();
   if (/\b(u\d{2}|under[- ]?\d{2}|women|woman|reserve|youth|friendly)\b/.test(label)) return false;
   return MAJOR_LEAGUE_KEYWORDS.some((keyword) => label.includes(keyword));
+}
+
+/** Exclude youth/women/reserve sides even from short-slate backfill fixtures. */
+function isPickableBackfillLeague(league: string): boolean {
+  const label = league.toLowerCase();
+  if (!label || label === 'espn soccer') return false;
+  return !/\b(u\d{2}|under[- ]?\d{2}|women|woman|reserve|youth)\b/.test(label);
+}
+
+function isYouthOrReserveFixture(homeTeam: string, awayTeam: string): boolean {
+  return /\b(u\d{2}|under[- ]?\d{2}|women|woman|reserves?|youth)\b/i.test(`${homeTeam} ${awayTeam}`);
 }
 
 /**
@@ -429,8 +465,8 @@ function isFinishedEvent(event: EspnEvent): boolean {
  * whose year is wrong still anchors on the match times ESPN itself returned.
  */
 function providerAnchor(espnAnchor: Date | null, kickoffs: string[]): Date | null {
+  if (espnAnchor) return espnAnchor;
   const candidates: number[] = [];
-  if (espnAnchor) candidates.push(espnAnchor.getTime());
   for (const kickoff of kickoffs) {
     const time = new Date(kickoff).getTime();
     if (!Number.isNaN(time)) candidates.push(time);
@@ -463,22 +499,27 @@ function espnEventMatchesFixture(event: EspnEvent, fixture: SlateFixture): boole
   return sameFixture(event.homeTeam, event.awayTeam, event.kickoff ?? fixture.kickoff, fixture.homeTeam, fixture.awayTeam, fixture.kickoff);
 }
 
-export async function fetchSlateFixtures(_now: Date): Promise<SlateFetchResult> {
+export async function fetchSlateFixtures(now: Date): Promise<SlateFetchResult> {
   const provider: string[] = [];
   const diagnostics: string[] = [];
 
-  // ESPN's CURRENT scoreboard, with NO ?dates= parameter. ESPN decides which
-  // matchday is active, so server clock drift can never empty the slate.
-  const snapshot = await fetchEspnCurrentScoreboards().catch((err: Error) => ({
+  // ESPN scoreboards for every global league + all/scoreboard, across the
+  // default no-date matchday AND both today's and tomorrow's Asia/Yangon
+  // YYYYMMDD dates. Dated endpoints anchor the upcoming window; no-date
+  // endpoints keep the engine immune to server clock drift.
+  const snapshot = await fetchEspnCurrentScoreboards(now).catch((err: Error) => ({
     events: [] as EspnEvent[],
     anchor: null as Date | null,
     sources: [] as string[],
     errors: [`ESPN fetch failed: ${err.message}`],
+    dateKeys: [] as string[],
   }));
 
   if (snapshot.sources.length) {
-    provider.push('ESPN current scoreboards');
-    diagnostics.push(`ESPN sources: ${snapshot.sources.join(', ')}`);
+    provider.push('ESPN global scoreboards');
+    diagnostics.push(
+      `ESPN endpoints: ${snapshot.sources.length} (Yangon dates ${snapshot.dateKeys.join(', ') || 'n/a'})`
+    );
   }
   if (snapshot.errors.length) diagnostics.push(`ESPN errors: ${snapshot.errors.slice(0, 4).join(' | ')}`);
 
@@ -490,22 +531,25 @@ export async function fetchSlateFixtures(_now: Date): Promise<SlateFetchResult> 
   if (anchor) diagnostics.push(`Provider time anchor: ${anchor.toISOString()}`);
 
   const espn: SlateFixture[] = [];
+  const backfill: SlateFixture[] = [];
   for (const event of snapshot.events) {
     if (isFinishedEvent(event)) continue;
     const state = String(event.status ?? '').toLowerCase();
     if (state && state !== 'pre' && state !== 'scheduled' && state !== 'status_scheduled') continue;
-    if (!isMajorLeague(event.league)) continue;
     if (!event.kickoff || !withinUpcomingWindow(event.kickoff, anchor)) continue;
+    if (isYouthOrReserveFixture(event.homeTeam, event.awayTeam)) continue;
     const fixture = slateFromEspnEvent(event);
     if (!fixture) continue;
-    const dup = espn.find((item) =>
+    const target = isMajorLeague(event.league) ? espn : backfill;
+    if (!isMajorLeague(event.league) && !isPickableBackfillLeague(event.league)) continue;
+    const dup = target.find((item) =>
       sameFixture(item.homeTeam, item.awayTeam, item.kickoff, fixture.homeTeam, fixture.awayTeam, fixture.kickoff)
     );
     if (dup) {
       if (fixture.consensus && !dup.consensus) Object.assign(dup, fixture);
       continue;
     }
-    espn.push(fixture);
+    target.push(fixture);
   }
 
   let footballData: SlateFixture[] = [];
@@ -544,17 +588,27 @@ export async function fetchSlateFixtures(_now: Date): Promise<SlateFetchResult> 
   }
 
   // Merge: prefer the entry carrying ESPN odds when the same fixture appears in
-  // both providers. Fuzzy match names to collapse provider naming drift.
+  // both providers. Major-league fixtures take priority; on quiet days backfill
+  // with other real scheduled ESPN fixtures so FREE picks are never empty.
   const merged: SlateFixture[] = [];
-  for (const fixture of [...footballData, ...espn]) {
+  const addFixture = (fixture: SlateFixture) => {
     const existingIndex = merged.findIndex((item) =>
       sameFixture(item.homeTeam, item.awayTeam, item.kickoff, fixture.homeTeam, fixture.awayTeam, fixture.kickoff)
     );
     if (existingIndex >= 0) {
       if (fixture.consensus && !merged[existingIndex].consensus) merged[existingIndex] = fixture;
-      continue;
+      return;
     }
     merged.push(fixture);
+  };
+  for (const fixture of [...footballData, ...espn]) addFixture(fixture);
+  const majorCount = merged.length;
+  for (const fixture of backfill) {
+    if (merged.length >= Math.max(majorCount, SLATE_TARGET_FIXTURES + 5)) break;
+    addFixture(fixture);
+  }
+  if (merged.length > majorCount) {
+    diagnostics.push(`Backfilled ${merged.length - majorCount} additional scheduled match(es) to reach daily target`);
   }
 
   const sampleLeagues = [...new Set(merged.map((fixture) => fixture.league))].slice(0, 5);

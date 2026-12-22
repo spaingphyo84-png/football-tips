@@ -35,12 +35,20 @@ import {
   setAutoSyncJobRunning,
   resetLegacyOcrStats,
   promoteSkippedToFree,
+  countActiveFootballDayMatches,
+  SLATE_MIN_ACTIVE_MATCHES,
 } from '../../services/autoDailySlate';
+import { runResultCheck as syncResults } from '../../services/autoSettlement';
 
 export const predictionsRouter = Router();
 
 const PUBLIC_ACTIVE_LOOKBACK_MS = 3 * 60 * 60 * 1000;
 const PUBLIC_ACTIVE_LOOKAHEAD_MS = 36 * 60 * 60 * 1000;
+const VISITOR_TOP_UP_COOLDOWN_MS = 5 * 60 * 1000;
+const CRON_SYNC_LOCK_MS = 10 * 60 * 1000;
+let lastVisitorTopUpAt = 0;
+let lastCronSyncAt = 0;
+let cronSyncInFlight = false;
 
 const TIP_TYPES = [
   'HOME_WIN',
@@ -959,6 +967,43 @@ predictionsRouter.get('/stats', async (_req, res) => {
   });
 });
 
+/**
+ * Public idempotent wake-up endpoint for free external ping services
+ * (cron-job.org). A 10-minute mutex lock makes repeated pings harmless.
+ */
+predictionsRouter.get('/cron-sync', async (_req, res) => {
+  const nowMs = Date.now();
+  if (cronSyncInFlight || nowMs - lastCronSyncAt < CRON_SYNC_LOCK_MS) {
+    return res.status(200).json({
+      ok: true,
+      started: false,
+      locked: true,
+      message: 'Cron sync is already running or ran within the last 10 minutes.',
+      lastRunAt: lastCronSyncAt ? new Date(lastCronSyncAt).toISOString() : null,
+    });
+  }
+
+  lastCronSyncAt = nowMs;
+  cronSyncInFlight = true;
+  void (async () => {
+    try {
+      await runAutoSlateAndPublish();
+      await syncResults();
+    } catch (err) {
+      console.warn('[cron-sync] background task failed:', (err as Error).message);
+    } finally {
+      cronSyncInFlight = false;
+    }
+  })();
+
+  return res.status(200).json({
+    ok: true,
+    started: true,
+    locked: false,
+    message: 'Background slate sync and result check started.',
+  });
+});
+
 predictionsRouter.get('/', optionalAuth, async (req, res) => {
   const canViewFull = isVipActive(req.user);
   const now = new Date();
@@ -1069,17 +1114,11 @@ predictionsRouter.get('/', optionalAuth, async (req, res) => {
     .filter((p) => !p.isFree && typeof p.confidence === 'number')
     .reduce((m, p) => Math.max(m, Number(p.confidence)), 0);
 
-  // Triple-trigger #1 (public home load): if today's slate is empty, kick off a
-  // background auto-sync so matches appear within seconds — no admin login.
-  if (
-    env.nodeEnv !== 'test' &&
-    finalPredictions.length === 0 &&
-    !getSlateSyncStatus().running &&
-    !req.user // only for guest visitors to avoid recursive triggers on admin screens
-  ) {
-    void runAutoSlateAndPublish().catch(() => {
-      /* background auto-pilot is best-effort */
-    });
+  // Auto-top-up on public home load: whenever today's Football Day has fewer
+  // than 8 active published matches, fill the slate in the background (5-minute
+  // cooldown lock) so visitors always see 15-35+ picks without admin action.
+  if (env.nodeEnv !== 'test' && req.user?.role !== 'ADMIN') {
+    void triggerAutoTopUpIfNeeded(now);
   }
 
   res.json({
@@ -1488,50 +1527,88 @@ async function publishSlateItem(
 }
 
 /** Re-tier only the predictions created by this run (top 2-3 VIP, rest FREE). */
+/**
+ * Re-tier the entire active slate after an auto-sync run: VIP is capped at 3
+ * (or 1 when fewer than 5 matches) and every remaining match stays FREE so
+ * Today's free picks are never empty.
+ */
 async function finalizeAutoTiers(
   state: { createdIds: string[]; vipEligibleById: Map<string, boolean> }
 ): Promise<{ published: any[]; vip: number; free: number }> {
   if (!state.createdIds.length) return { published: [], vip: 0, free: 0 };
 
+  const now = new Date();
+  const cycleStart = footballDayStart(now);
+  const cycleEnd = footballDayEnd(now);
+  const activeFrom = new Date(now.getTime() - PUBLIC_ACTIVE_LOOKBACK_MS);
+  const activeTo = new Date(now.getTime() + PUBLIC_ACTIVE_LOOKAHEAD_MS);
   const rows = await prisma.prediction.findMany({
-    where: { id: { in: state.createdIds } },
+    where: {
+      isSkipped: false,
+      resultStatus: 'PENDING',
+      match: {
+        archivedAt: null,
+        status: { notIn: ['FINISHED', 'VOID'] },
+        OR: [
+          { kickoff: { gte: cycleStart, lte: cycleEnd } },
+          { kickoff: { gte: activeFrom, lte: activeTo } },
+        ],
+      },
+    },
     include: { match: true },
+    orderBy: [{ confidence: 'desc' }, { publishedAt: 'asc' }, { id: 'asc' }],
   });
-  const assignments = planConfidenceTiers(
-    rows.map((prediction) => ({
-      id: prediction.id,
-      confidence: prediction.confidence,
-      publishedAt: prediction.publishedAt,
-      vipEligible: state.vipEligibleById.get(prediction.id) ?? true,
-    }))
-  );
-  for (const assignment of assignments) {
-    await prisma.prediction.update({
-      where: { id: assignment.id },
-      data: { confidence: assignment.confidence, isFree: assignment.isFree },
-    });
+
+  const maxVip = rows.length >= 5 ? 3 : rows.length >= 2 ? 1 : 0;
+  const ranked = [...rows].sort((a, b) => {
+    const ea = state.vipEligibleById.get(a.id) !== false;
+    const eb = state.vipEligibleById.get(b.id) !== false;
+    if (ea !== eb) return ea ? -1 : 1;
+    return b.confidence - a.confidence || a.publishedAt.getTime() - b.publishedAt.getTime();
+  });
+  const vipIds = new Set(ranked.slice(0, maxVip).map((row) => row.id));
+
+  for (const row of rows) {
+    const isFree = !vipIds.has(row.id);
+    const confidence = shapeConfidenceForTier(row.confidence, isFree ? 'FREE' : 'VIP');
+    if (row.isFree !== isFree || row.confidence !== confidence) {
+      await prisma.prediction.update({
+        where: { id: row.id },
+        data: { isFree, confidence },
+      });
+      row.isFree = isFree;
+      row.confidence = confidence;
+    }
   }
 
-  const published = rows.map((prediction) => {
-    const assignment = assignments.find((item) => item.id === prediction.id);
-    if (assignment) {
-      prediction.confidence = assignment.confidence;
-      prediction.isFree = assignment.isFree;
-    }
-    return prediction;
-  });
+  const created = new Set(state.createdIds);
+  const published = rows.filter((row) => created.has(row.id));
   return {
     published,
-    vip: published.filter((prediction) => !prediction.isFree).length,
-    free: published.filter((prediction) => prediction.isFree).length,
+    vip: rows.filter((row) => !row.isFree).length,
+    free: rows.filter((row) => row.isFree).length,
   };
+}
+
+/** Background top-up when today's active Football Day slate has < 8 published picks. */
+export async function triggerAutoTopUpIfNeeded(now: Date = new Date()): Promise<boolean> {
+  if (getSlateSyncStatus().running) return false;
+  if (Date.now() - lastVisitorTopUpAt < VISITOR_TOP_UP_COOLDOWN_MS) return false;
+  const activeCount = await countActiveFootballDayMatches(now).catch(() => SLATE_MIN_ACTIVE_MATCHES);
+  if (activeCount >= SLATE_MIN_ACTIVE_MATCHES) return false;
+
+  lastVisitorTopUpAt = Date.now();
+  void runAutoSlateAndPublish().catch(() => {
+    /* background auto-pilot is best-effort */
+  });
+  return true;
 }
 
 /**
  * Background auto-sync: fetch, prepare, and incrementally publish each fixture.
  * Safe to fire-and-forget — all failures are recorded in slate status.
  */
-async function runAutoSlateAndPublish(): Promise<AutoSyncResult> {
+export async function runAutoSlateAndPublish(): Promise<AutoSyncResult> {
   setAutoSyncJobRunning(true);
   const state = {
     createdIds: [] as string[],

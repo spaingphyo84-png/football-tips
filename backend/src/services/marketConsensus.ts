@@ -2,6 +2,7 @@ import { env } from '../config/env';
 import { getMatchFormContext, type MatchFormContext, type TeamFormSummary } from './teamForm';
 import { teamNameSimilarity } from '../utils/teamMatch';
 import { fetchJsonWithRetry } from '../utils/http';
+import { MMT_OFFSET_MINUTES } from '../utils/bettingDay';
 
 export type ConsensusSide = 'HOME' | 'AWAY' | 'DRAW' | null;
 export type LineSide = 'HOME' | 'AWAY' | null;
@@ -256,6 +257,7 @@ function leagueFromEspnEvent(event: any): string {
     [/english-premier-league|premier-league/, 'Premier League'],
     [/laliga|la-liga/, 'La Liga'],
     [/italian-serie-a|serie-a/, 'Serie A'],
+    [/italian-supercoppa|supercoppa/, 'Supercoppa Italiana'],
     [/german-bundesliga|bundesliga/, 'Bundesliga'],
     [/german-2-bundesliga/, 'Bundesliga 2'],
     [/french-ligue-1|ligue-1/, 'Ligue 1'],
@@ -270,6 +272,8 @@ function leagueFromEspnEvent(event: any): string {
     [/fa-cup/, 'FA Cup'],
     [/a-league/, 'A-League'],
     [/turkish-super-lig/, 'Turkish Super Lig'],
+    [/scottish-championship/, 'Scottish Championship'],
+    [/indian-super-league/, 'Indian Super League'],
     [/club-friendly/, 'Club Friendly'],
     [/south-african-premiership/, 'South African Premiership'],
     [/womens-super-league|vrouwen-eredivisie/, 'Women’s League'],
@@ -280,18 +284,26 @@ function leagueFromEspnEvent(event: any): string {
   const leagueId = String(event?.uid ?? '').match(/l:(\d+)/)?.[1] ?? '';
   const knownIds: Record<string, string> = {
     '700': 'Premier League',
-    '740': 'La Liga',
-    '720': 'Bundesliga',
-    '730': 'Serie A',
     '715': 'Primeira Liga',
+    '720': 'Bundesliga',
     '725': 'Eredivisie',
-    '20381': 'Copa del Rey',
-    '3952': 'Coupe de France',
-    '3906': 'A-League',
+    '730': 'Serie A',
+    '740': 'La Liga',
+    '18481': 'FA Cup',
     '18992': 'A-League',
+    '20381': 'Copa del Rey',
+    '23541': 'Liga MX',
+    '3906': 'A-League',
+    '3915': 'EFL League One',
     '3927': 'Bundesliga 2',
-    '3946': 'Turkish Super Lig',
     '3937': 'South African Premiership',
+    '3940': 'Scottish Championship',
+    '3946': 'Turkish Super Lig',
+    '3952': 'Coupe de France',
+    '3955': 'Greek Super League',
+    '4005': 'Primera Division',
+    '8103': 'Supercoppa Italiana',
+    '8316': 'Indian Super League',
   };
   return knownIds[leagueId] ?? 'ESPN Soccer';
 }
@@ -301,13 +313,76 @@ export interface EspnScoreboardSnapshot {
   events: EspnEvent[];
   /**
    * A clock-independent reference time derived from the ESPN payload itself
-   * (its own event/day timestamps), used to measure the "next 36 hours" window.
+   * (its own event/day timestamps), used to measure the "next 48 hours" window.
    */
   anchor: Date | null;
   /** Endpoints that returned parseable data, for diagnostics. */
   sources: string[];
   /** Human-readable endpoint failures, for diagnostics. */
   errors: string[];
+  /** Asia/Yangon YYYYMMDD date keys queried for today and tomorrow. */
+  dateKeys: string[];
+}
+
+/** Asia/Yangon (UTC+6:30) calendar date formatted as ESPN's YYYYMMDD key. */
+export function yangonEspnDate(date: Date = new Date(), dayOffset = 0): string {
+  const shifted = new Date(
+    date.getTime() + dayOffset * 24 * 60 * 60 * 1000 + MMT_OFFSET_MINUTES * 60 * 1000
+  );
+  return shifted.toISOString().slice(0, 10).replace(/-/g, '');
+}
+
+export interface EspnScoreboardEndpoint {
+  slug: string;
+  url: string;
+  leagueName?: string;
+  dateKey: string | null;
+}
+
+/**
+ * Every ESPN scoreboard endpoint used by the auto-daily slate:
+ * all 30+ global leagues + `soccer/all/scoreboard`, each queried for the default
+ * no-date matchday AND for today's and tomorrow's Asia/Yangon YYYYMMDD dates.
+ */
+export function buildEspnScoreboardEndpoints(now: Date = new Date()): EspnScoreboardEndpoint[] {
+  const base = env.football.espnApiBase.replace(/[?#].*$/, '').replace(/\/scoreboard$/i, '');
+  const soccerBase = base.endsWith('/soccer') ? base : base.replace(/\/all$/i, '');
+  const allScoreboard = env.football.espnApiBase.split('?')[0].replace(/\/$/, '');
+  const today = yangonEspnDate(now, 0);
+  const tomorrow = yangonEspnDate(now, 1);
+  const dateKeys: Array<string | null> = [null, today, tomorrow];
+  const endpoints = [
+    ...ESPN_LEAGUE_SLUGS.map((slug) => ({
+      slug,
+      url: `${soccerBase}/${slug}/scoreboard`,
+      leagueName: ESPN_LEAGUE_NAMES[slug] ?? slug,
+    })),
+    { slug: 'all', url: allScoreboard, leagueName: undefined },
+  ];
+
+  return endpoints.flatMap((endpoint) =>
+    dateKeys.map((dateKey) => ({
+      ...endpoint,
+      dateKey,
+      url: dateKey ? `${endpoint.url}?dates=${dateKey}&limit=1000` : endpoint.url,
+    }))
+  );
+}
+
+async function mapWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>
+): Promise<void> {
+  let index = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (index < items.length) {
+      const item = items[index];
+      index += 1;
+      await worker(item);
+    }
+  });
+  await Promise.all(runners);
 }
 
 function anchorFromEspnPayload(_data: any, events: EspnEvent[]): Date | null {
@@ -327,50 +402,68 @@ function anchorFromEspnPayload(_data: any, events: EspnEvent[]): Date | null {
 }
 
 /**
- * Fetch ESPN's CURRENT scoreboard slate for every covered league (plus the
- * global `all` scoreboard) WITHOUT a `?dates=` parameter. ESPN then returns its
- * own active/upcoming matchday, which keeps the engine correct even when the
- * server clock is days/months/years out of sync with the real world.
+ * Fetch ESPN scoreboards for every covered league (plus the global `all`
+ * scoreboard) across the default no-date matchday AND today/tomorrow in
+ * Asia/Yangon (`YYYYMMDD`). Prefers dated endpoints for the time anchor so a
+ * stale "pre" fixture on a no-date endpoint cannot poison the upcoming window;
+ * the no-date endpoints still provide clock-drift immunity if dated calls fail.
  */
-export async function fetchEspnCurrentScoreboards(): Promise<EspnScoreboardSnapshot> {
-  const base = env.football.espnApiBase.replace(/[?#].*$/, '').replace(/\/scoreboard$/i, '');
-  const soccerBase = base.endsWith('/soccer') ? base : base.replace(/\/all$/i, '');
-  const allScoreboard = env.football.espnApiBase.split('?')[0].replace(/\/$/, '');
-  const endpoints = [
-    ...ESPN_LEAGUE_SLUGS.map((slug) => ({
-      slug,
-      url: `${soccerBase}/${slug}/scoreboard`,
-      leagueName: ESPN_LEAGUE_NAMES[slug] ?? slug,
-    })),
-    { slug: 'all', url: allScoreboard, leagueName: undefined },
-  ];
-
-  const events: EspnEvent[] = [];
-  const anchors: number[] = [];
+export async function fetchEspnCurrentScoreboards(now: Date = new Date()): Promise<EspnScoreboardSnapshot> {
+  const endpoints = buildEspnScoreboardEndpoints(now);
+  const dateKeys = [yangonEspnDate(now, 0), yangonEspnDate(now, 1)];
+  const byKey = new Map<string, EspnEvent>();
+  const datedAnchors: number[] = [];
+  const noDateAnchors: number[] = [];
   const sources: string[] = [];
   const errors: string[] = [];
 
-  for (const endpoint of endpoints) {
+  await mapWithConcurrency(endpoints, 12, async (endpoint) => {
+    const label = endpoint.dateKey ? `${endpoint.slug}@${endpoint.dateKey}` : endpoint.slug;
     const result = await fetchJsonWithRetry(endpoint.url, {
       headers: { Accept: 'application/json' },
     });
     if (!result.ok || result.data == null) {
-      errors.push(`${endpoint.slug}: HTTP ${result.status ?? 'network'}`);
-      continue;
+      errors.push(`${label}: HTTP ${result.status ?? 'network'}`);
+      return;
     }
     const parsed = parseEspnScoreboard(result.data, endpoint.leagueName);
     const anchor = anchorFromEspnPayload(result.data, parsed);
-    if (anchor) anchors.push(anchor.getTime());
-    events.push(...parsed);
-    sources.push(endpoint.slug);
-  }
+    if (anchor) {
+      if (endpoint.dateKey) datedAnchors.push(anchor.getTime());
+      else noDateAnchors.push(anchor.getTime());
+    }
+    for (const event of parsed) {
+      const key = `${event.homeTeam}|${event.awayTeam}|${event.kickoff ?? ''}`;
+      const existing = byKey.get(key);
+      if (!existing) {
+        byKey.set(key, event);
+        continue;
+      }
+      const quality = (value: EspnEvent) =>
+        (value.league && value.league !== 'ESPN Soccer' ? 2 : 0) +
+        (value.odds.length > 0 ? 2 : 0) +
+        ((value.status ?? '').toLowerCase() === 'pre' ? 1 : 0);
+      if (quality(event) > quality(existing)) byKey.set(key, event);
+    }
+    sources.push(label);
+  });
 
+  const anchors = datedAnchors.length ? datedAnchors : noDateAnchors;
   return {
-    events,
+    events: [...byKey.values()],
     anchor: anchors.length ? new Date(Math.min(...anchors)) : null,
     sources,
     errors,
+    dateKeys,
   };
+}
+
+function resolveEspnLeague(event: any, competition: any): string {
+  const explicit = String(competition?.league?.name ?? event?.league?.name ?? '').trim();
+  if (explicit && explicit.toLowerCase() !== 'espn soccer') return explicit;
+  const derived = leagueFromEspnEvent(event);
+  if (derived !== 'ESPN Soccer') return derived;
+  return String(competition?.notes?.[0]?.headline ?? '').trim() || 'ESPN Soccer';
 }
 
 export function parseEspnScoreboard(data: any, leagueOverride?: string): EspnEvent[] {
@@ -401,11 +494,7 @@ export function parseEspnScoreboard(data: any, leagueOverride?: string): EspnEve
     result.push({
       homeTeam,
       awayTeam,
-      league:
-        leagueOverride ??
-        (String(competition?.league?.name ?? event?.league?.name ?? '').toLowerCase() === 'espn soccer'
-          ? leagueFromEspnEvent(event)
-          : String(competition?.league?.name ?? event?.league?.name ?? competition?.notes?.[0]?.headline ?? 'ESPN Soccer')),
+      league: leagueOverride ?? resolveEspnLeague(event, competition),
       kickoff: typeof event?.date === 'string' ? event.date : typeof competition?.date === 'string' ? competition.date : null,
       odds,
       status: String(competition?.status?.type?.state ?? event?.status?.type?.state ?? competition?.status?.type?.name ?? event?.status?.type?.name ?? ''),

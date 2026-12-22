@@ -12,6 +12,8 @@ const STOP_WORDS = new Set([
   'afc',
   'cfc',
   'club',
+  'clube',
+  'gd',
   'football',
   'soccer',
   'the',
@@ -38,6 +40,7 @@ const STOP_WORDS = new Set([
   'amsterdam',
   'eindhoven',
   'rotterdam',
+  'portugal',
 ]);
 
 const ALIASES: Record<string, string> = {

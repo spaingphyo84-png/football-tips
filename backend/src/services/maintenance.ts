@@ -1,7 +1,7 @@
 import { env } from '../config/env';
 import { prisma } from '../lib/prisma';
 import { runResultCheck } from './autoSettlement';
-import { runAutoSlate, isTodaysSlateEmpty, getSlateSyncStatus } from './autoDailySlate';
+import { isTodaysSlateUnderTarget } from './autoDailySlate';
 import { runDbMaintenance, getLastMaintenanceStatus } from './dbMaintenance';
 import {
   bettingCycleLabel,
@@ -88,8 +88,12 @@ async function safeAutoSlate(): Promise<void> {
   if (slateRunning) return;
   slateRunning = true;
   try {
-    const output = await runAutoSlate();
-    log('slate', `Auto-slate scan for ${bettingCycleLabel()}: fetched ${output.summary.fetched}, analysed ${output.summary.analysed}, already published ${output.summary.alreadyPublished}.`);
+    const { runAutoSlateAndPublish } = await import('../modules/predictions/predictions.routes');
+    const result = await runAutoSlateAndPublish();
+    log(
+      'slate',
+      `Auto-slate for ${bettingCycleLabel()}: ${result.message} (published ${result.count}, VIP ${result.summary.vip}, FREE ${result.summary.free}).`
+    );
   } catch (err) {
     log('slate', `Auto-slate failed: ${(err as Error).message}`);
   } finally {
@@ -210,13 +214,12 @@ function scheduleDbMaintenance(): void {
 }
 
 async function coldStartSlateCheck(): Promise<void> {
-  // On server start, if today's slate is empty, run the auto-sync once so a
-  // cold boot on Render does not leave the Home feed empty until 14:00 MMT.
-  // Publishing is delegated to the admin route (shared code path); the scan
-  // here warms the health/slate status and prepares the fixture list.
+  // On server start, if today's Football Day has fewer than 8 active picks,
+  // publish the full auto-slate so a cold boot on Render never leaves the Home
+  // feed short until 14:00 MMT.
   try {
-    if (await isTodaysSlateEmpty()) {
-      log('slate', 'Today\'s slate is empty; running cold-start auto-sync.');
+    if (await isTodaysSlateUnderTarget()) {
+      log('slate', 'Today\'s slate is under target; running cold-start auto-sync.');
       await safeAutoSlate();
     }
   } catch (err) {
