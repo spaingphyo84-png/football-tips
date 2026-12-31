@@ -13,7 +13,7 @@ import {
   freezePublishFields,
   planConfidenceTiers,
 } from '../../services/banker';
-import { normalizeTeamName } from '../../utils/teamMatch';
+import { normalizeTeamName, teamNameSimilarity } from '../../utils/teamMatch';
 import { uploadImportImage } from '../../middleware/upload';
 import { ApiError } from '../../middleware/error';
 import {
@@ -49,6 +49,8 @@ const CRON_SYNC_LOCK_MS = 10 * 60 * 1000;
 let lastVisitorTopUpAt = 0;
 let lastCronSyncAt = 0;
 let cronSyncInFlight = false;
+const VERCEL_CRON_AWAIT = Boolean(process.env.VERCEL);
+const CRON_AWAIT_DEADLINE_MS = 45_000;
 
 const TIP_TYPES = [
   'HOME_WIN',
@@ -781,6 +783,13 @@ async function createPreparedBatch(
           footballDayMatchKey(candidate.homeTeam, candidate.awayTeam, candidate.kickoff) ===
           matchKey
       );
+      if (!match) {
+        match = dayMatches.find(
+          (candidate) =>
+            teamNameSimilarity(item.match.homeTeam, candidate.homeTeam) >= 0.85 &&
+            teamNameSimilarity(item.match.awayTeam, candidate.awayTeam) >= 0.85
+        );
+      }
 
       if (!match) {
         match = await tx.match.create({ data: item.match });
@@ -983,6 +992,42 @@ predictionsRouter.get('/cron-sync', async (_req, res) => {
 
   lastCronSyncAt = nowMs;
   cronSyncInFlight = true;
+
+  if (VERCEL_CRON_AWAIT) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        (async () => {
+          await runAutoSlateAndPublish();
+          await syncResults();
+        })(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('cron deadline')), CRON_AWAIT_DEADLINE_MS);
+        }),
+      ]);
+      return res.status(200).json({
+        ok: true,
+        started: true,
+        locked: false,
+        awaited: true,
+        message: 'Slate sync and result check completed.',
+      });
+    } catch {
+      lastCronSyncAt = 0;
+      return res.status(200).json({
+        ok: true,
+        started: true,
+        locked: false,
+        awaited: true,
+        timedOut: true,
+        message: 'Slate sync still in progress; published picks are live.',
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+      cronSyncInFlight = false;
+    }
+  }
+
   void (async () => {
     try {
       await runAutoSlateAndPublish();

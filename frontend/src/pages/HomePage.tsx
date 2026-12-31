@@ -1,9 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api } from '../api/client';
+import { api, loadApiCache } from '../api/client';
 import type { Prediction, StatsResult } from '../api/types';
+import { LeagueFilterBar } from '../components/LeagueFilterBar';
 import { PredictionCard } from '../components/PredictionCard';
-import { ErrorState, Spinner } from '../components/Spinner';
+import { ConnectivityNotice, ErrorState, Spinner } from '../components/Spinner';
 import { StatsPanel } from '../components/StatsPanel';
 import { VipPromoBanner } from '../components/VipPromoBanner';
 import { useAuth } from '../contexts/AuthContext';
@@ -30,18 +32,33 @@ export function HomePage() {
   const { user } = useAuth();
   const scope = user?.id ?? 'guest';
 
+  const [selectedLeague, setSelectedLeague] = useState('ALL');
+
   const statsQuery = useQuery({
     queryKey: ['stats'],
     queryFn: () => api.get<StatsResult>('/api/predictions/stats'),
+    placeholderData: () => loadApiCache<StatsResult>('/api/predictions/stats') ?? undefined,
   });
 
   const predictionsQuery = useQuery({
     queryKey: ['predictions', scope],
     queryFn: () => api.get<PredictionsResponse>('/api/predictions'),
+    placeholderData: () => loadApiCache<PredictionsResponse>('/api/predictions') ?? undefined,
     refetchInterval: 5 * 60 * 1000,
   });
 
   const allPredictions = predictionsQuery.data?.predictions ?? [];
+  const availableLeagues = Object.entries(
+    allPredictions.reduce<Record<string, number>>((counts, prediction) => {
+      const league = prediction.match?.league?.trim();
+      if (league) counts[league] = (counts[league] ?? 0) + 1;
+      return counts;
+    }, {})
+  )
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  const inSelectedLeague = (prediction: Prediction) =>
+    selectedLeague === 'ALL' || prediction.match?.league === selectedLeague;
   const canViewFull = predictionsQuery.data?.canViewFull ?? false;
   const footballDayWindow =
     predictionsQuery.data?.footballDayWindow ||
@@ -55,22 +72,24 @@ export function HomePage() {
     new Date(a.publishedAt).getTime() - new Date(b.publishedAt).getTime() ||
     a.id.localeCompare(b.id);
   const freePicks = allPredictions
-    .filter((prediction) => prediction.isFree)
+    .filter((prediction) => prediction.isFree && inSelectedLeague(prediction))
     .sort(byDisplayOrder);
   const vipPicks = allPredictions
-    .filter((prediction) => !prediction.isFree)
+    .filter((prediction) => !prediction.isFree && inSelectedLeague(prediction))
     .sort(byDisplayOrder);
 
   const vipStats = statsQuery.data?.vip;
   const vipStreak = statsQuery.data?.vipStreak;
+  const allVipPicks = allPredictions.filter((prediction) => !prediction.isFree);
   const vipTeaser = predictionsQuery.data?.vipTeaser ?? {
-    vipCount: vipPicks.length,
-    superBankerCount: vipPicks.filter((p) => p.isBanker).length,
-    maxVipConfidence: vipPicks.reduce((m, p) => Math.max(m, p.confidence ?? 0), 0),
+    vipCount: allVipPicks.length,
+    superBankerCount: allVipPicks.filter((p) => p.isBanker).length,
+    maxVipConfidence: allVipPicks.reduce((m, p) => Math.max(m, p.confidence ?? 0), 0),
   };
 
   return (
     <div className="container-page space-y-14">
+      <ConnectivityNotice />
       <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-brand-600 via-brand-700 to-emerald-900 px-6 py-12 text-white shadow-soft sm:px-10 sm:py-16">
         <div className="absolute -right-16 -top-16 h-56 w-56 rounded-full bg-white/10 blur-2xl" />
         <div className="absolute -bottom-24 left-10 h-64 w-64 rounded-full bg-brand-300/20 blur-3xl" />
@@ -107,11 +126,17 @@ export function HomePage() {
           <div className="flex justify-center py-6">
             <Spinner />
           </div>
-        ) : statsQuery.isError || !statsQuery.data ? (
-          <ErrorState
-            message={(statsQuery.error as Error)?.message ?? t('common.error')}
-            onRetry={() => void statsQuery.refetch()}
-          />
+        ) : !statsQuery.data ? (
+          statsQuery.isError ? (
+            <ErrorState
+              message={(statsQuery.error as Error)?.message ?? t('common.error')}
+              onRetry={() => void statsQuery.refetch()}
+            />
+          ) : (
+            <div className="flex justify-center py-6">
+              <Spinner />
+            </div>
+          )
         ) : (
           <div className="space-y-4">
             <StatsPanel stats={statsQuery.data.overall} />
@@ -166,18 +191,24 @@ export function HomePage() {
             </p>
           </div>
         </div>
+        <LeagueFilterBar
+          leagues={availableLeagues}
+          totalCount={allPredictions.length}
+          selected={selectedLeague}
+          onSelect={setSelectedLeague}
+        />
         {predictionsQuery.isLoading ? (
           <div className="flex justify-center py-6">
             <Spinner />
           </div>
-        ) : predictionsQuery.isError ? (
+        ) : !predictionsQuery.data ? (
           <ErrorState
             message={(predictionsQuery.error as Error)?.message ?? t('common.error')}
             onRetry={() => void predictionsQuery.refetch()}
           />
         ) : freePicks.length === 0 ? (
           <p className="card p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-            {t('home.free.empty')}
+            {selectedLeague === 'ALL' ? t('home.free.empty') : t('home.leagueFilter.empty')}
           </p>
         ) : (
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
@@ -218,14 +249,14 @@ export function HomePage() {
           <div className="flex justify-center py-6">
             <Spinner />
           </div>
-        ) : predictionsQuery.isError ? (
+        ) : !predictionsQuery.data ? (
           <ErrorState
             message={(predictionsQuery.error as Error)?.message ?? t('common.error')}
             onRetry={() => void predictionsQuery.refetch()}
           />
         ) : vipPicks.length === 0 ? (
           <p className="card p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-            {t('home.vip.empty')}
+            {selectedLeague === 'ALL' ? t('home.vip.empty') : t('home.leagueFilter.empty')}
           </p>
         ) : (
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">

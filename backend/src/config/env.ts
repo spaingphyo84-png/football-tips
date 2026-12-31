@@ -31,7 +31,9 @@ export const env = {
   jwtExpiresIn: process.env.JWT_EXPIRES_IN ?? '7d',
   adminEmail: process.env.ADMIN_EMAIL ?? 'admin@footballtips.local',
   adminPassword: process.env.ADMIN_PASSWORD ?? 'Admin@12345',
-  uploadDir: process.env.UPLOAD_DIR ?? 'uploads/receipts',
+  uploadDir:
+    process.env.UPLOAD_DIR ??
+    (process.env.VERCEL ? '/tmp/football-tips-receipts' : 'uploads/receipts'),
   // Shared secret that lets GitHub Actions / external cron wake up the
   // auto-pilot without a human admin login token.
   systemSyncToken: process.env.SYSTEM_SYNC_TOKEN ?? '',

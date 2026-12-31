@@ -3,6 +3,7 @@ import type { Prediction, PredictionTeaser } from '../api/types';
 import { useI18n } from '../contexts/I18nContext';
 import { formatDate, formatUnits } from '../utils/format';
 import { ResultBadge } from './Badge';
+import { KickoffStatusPill } from './KickoffStatusPill';
 import { LockIcon } from './icons';
 
 function pickSide(prediction: Prediction | PredictionTeaser): 'HOME' | 'AWAY' | 'OVER' | 'UNDER' | 'DRAW' | null {
@@ -105,6 +106,11 @@ export function PredictionCard({
               {match.league}
             </span>
             <span className="whitespace-nowrap">{formatDate(match.kickoff)}</span>
+            <KickoffStatusPill
+              kickoff={match.kickoff}
+              status={match.status}
+              resultStatus={'resultStatus' in prediction ? prediction.resultStatus : undefined}
+            />
           </div>
           <h3 className="mt-2 text-base font-bold leading-snug tracking-tight sm:text-lg">
             <span className="break-words">{match.homeTeam}</span>{' '}

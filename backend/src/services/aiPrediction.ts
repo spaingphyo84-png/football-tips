@@ -962,7 +962,22 @@ export async function generatePredictionDraft(input: AiDraftInput & { providerOv
             return null;
           });
 
-  const formLine = consensus ? formatMatchFormContext(consensus.form) : null;
+  let resolvedConsensus = consensus;
+  let sharedForm = consensus?.form ?? null;
+  if (
+    resolvedConsensus &&
+    env.nodeEnv !== 'test' &&
+    !sharedForm?.home?.played &&
+    !sharedForm?.away?.played
+  ) {
+    const form = await getMatchFormContext(input.homeTeam, input.awayTeam).catch(() => null);
+    if (form) {
+      sharedForm = form;
+      resolvedConsensus = { ...resolvedConsensus, form };
+    }
+  }
+
+  const formLine = formatMatchFormContext(sharedForm);
   const seed: AiDraftInput =
     formLine && !input.homeStats && !input.awayStats
       ? {
@@ -980,7 +995,7 @@ export async function generatePredictionDraft(input: AiDraftInput & { providerOv
   if (enriched.bodyOddsRaw && !body) throw new Error('Invalid Myanmar body odds notation');
   if (enriched.goalTotalRaw && !goal) throw new Error('Invalid Myanmar goal total odds notation');
 
-  const grounded = { ...enriched, marketConsensus: consensus };
+  const grounded = { ...enriched, marketConsensus: resolvedConsensus };
   const provider = input.providerOverride ?? (env.ai.provider as any);
   let raw: DraftLike;
   if (provider === 'deterministic' || provider === 'fallback') raw = buildDeterministicDraft(grounded, body, goal);
@@ -1027,13 +1042,13 @@ export async function generatePredictionDraft(input: AiDraftInput & { providerOv
             ? (raw.tipType as 'OVER' | 'UNDER')
             : null,
       normalized: { body, goalTotal: goal },
-      marketConsensus: consensus,
+      marketConsensus: resolvedConsensus,
     };
   }
 
   const aligned = applyMarketAlignment({
     draft: raw,
-    consensus,
+    consensus: resolvedConsensus,
     favoriteSide: enriched.favoriteSide ?? '',
     bodySelection: enriched.bodySelection === 'HOME' || enriched.bodySelection === 'AWAY' ? enriched.bodySelection : null,
     goalTotalSide: enriched.goalTotalSide === 'OVER' || enriched.goalTotalSide === 'UNDER' ? enriched.goalTotalSide : null,
@@ -1045,5 +1060,5 @@ export async function generatePredictionDraft(input: AiDraftInput & { providerOv
     awayTeam: enriched.awayTeam,
   });
 
-  return { ...aligned, normalized: { body, goalTotal: goal }, marketConsensus: consensus };
+  return { ...aligned, normalized: { body, goalTotal: goal }, marketConsensus: resolvedConsensus };
 }

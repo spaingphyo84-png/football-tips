@@ -1,6 +1,10 @@
 import { env } from '../config/env';
 import { fetchFinishedFixturesDetailed } from './autoSettlement';
-import { teamNameSimilarity } from '../utils/teamMatch';
+import { canonicalFixtureKey, teamNameSimilarity } from '../utils/teamMatch';
+
+const FORM_CACHE_TTL_MS = 30 * 60 * 1000;
+const NEGATIVE_CACHE_TTL_MS = 5 * 60 * 1000;
+const formCache = new Map<string, { at: number; ttl: number; value: MatchFormContext | null }>();
 
 export interface TeamFormSummary {
   team: string;
@@ -188,6 +192,10 @@ export async function getMatchFormContext(
   awayTeam: string,
   now: Date = new Date()
 ): Promise<MatchFormContext | null> {
+  const cacheKey = canonicalFixtureKey(homeTeam, awayTeam);
+  const cached = formCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < cached.ttl) return cached.value;
+  if (formCache.size > 400) formCache.clear();
   try {
     const lookbackDays = Math.max(30, env.football.finishedLookbackDays);
     const { fixtures, providers } = await fetchFinishedFixturesDetailed(now, lookbackDays);
@@ -240,12 +248,18 @@ export async function getMatchFormContext(
       }
     }
 
-    if (home.played === 0 && away.played === 0 && !home.leagueStanding && !away.leagueStanding) return null;
+    if (home.played === 0 && away.played === 0 && !home.leagueStanding && !away.leagueStanding) {
+      formCache.set(cacheKey, { at: Date.now(), ttl: NEGATIVE_CACHE_TTL_MS, value: null });
+      return null;
+    }
 
     const uniqProviders = [...new Set(providers.filter(Boolean))];
-    return { home, away, source: uniqProviders.join(' + ') || 'football-data/ESPN' };
+    const result: MatchFormContext = { home, away, source: uniqProviders.join(' + ') || 'football-data/ESPN' };
+    formCache.set(cacheKey, { at: Date.now(), ttl: FORM_CACHE_TTL_MS, value: result });
+    return result;
   } catch (err) {
     console.warn('[teamForm] failed:', (err as Error).message);
+    formCache.set(cacheKey, { at: Date.now(), ttl: NEGATIVE_CACHE_TTL_MS, value: null });
     return null;
   }
 }

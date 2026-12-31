@@ -7,7 +7,7 @@ import {
   useMemo,
   useState,
 } from 'react';
-import { api, clearToken, getToken, setToken } from '../api/client';
+import { api, ApiError, clearToken, getToken, setToken } from '../api/client';
 import type { AuthResponse, User } from '../api/types';
 
 interface AuthContextValue {
@@ -41,8 +41,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .then((response) => {
         if (active) setUser(response.user);
       })
-      .catch(() => {
-        if (active) {
+      .catch((error: unknown) => {
+        if (
+          active &&
+          error instanceof ApiError &&
+          error.status >= 400 &&
+          error.status < 500
+        ) {
           clearToken();
           setTokenState(null);
           setUser(null);

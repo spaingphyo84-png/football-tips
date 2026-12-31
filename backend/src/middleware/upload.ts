@@ -4,8 +4,14 @@ import multer from 'multer';
 import { env } from '../config/env';
 import { ApiError } from './error';
 
-const uploadRoot = path.resolve(process.cwd(), env.uploadDir);
-fs.mkdirSync(uploadRoot, { recursive: true });
+const uploadRoot = path.isAbsolute(env.uploadDir)
+  ? env.uploadDir
+  : path.resolve(process.cwd(), env.uploadDir);
+try {
+  fs.mkdirSync(uploadRoot, { recursive: true });
+} catch {
+  console.warn(`[upload] could not create upload directory: ${uploadRoot}`);
+}
 
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, uploadRoot),

@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "installCommand": "npm --prefix backend install && npm --prefix frontend install",
+  "buildCommand": "npm --prefix backend run prisma:generate:prod && npm --prefix frontend run build",
+  "outputDirectory": "frontend/dist",
+  "framework": null,
+  "functions": {
+    "api/[...route].ts": {
+      "maxDuration": 60
+    }
+  },
+  "crons": [
+    {
+      "path": "/api/predictions/cron-sync",
+      "schedule": "35 5 * * *"
+    }
+  ],
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api/[...route]" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ]
+}
