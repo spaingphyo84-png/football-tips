@@ -1,0 +1,10 @@
+{
+  "name": "football-tips",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Unified Vercel deployment for the football-tips frontend and Express API",
+  "scripts": {
+    "build": "npm --prefix backend install && npm --prefix backend run prisma:generate:prod && npm --prefix frontend install && npm --prefix frontend run build",
+    "typecheck": "npm --prefix backend run typecheck && npm --prefix frontend run typecheck"
+  }
+}

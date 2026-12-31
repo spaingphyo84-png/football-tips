@@ -1,9 +1,8 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "version": 2,
-  "installCommand": "npm --prefix backend install && npm --prefix frontend install",
-  "buildCommand": "npm --prefix backend run prisma:generate:prod && npm --prefix frontend run build",
-  "outputDirectory": "frontend/dist",
   "framework": null,
+  "outputDirectory": "frontend/dist",
   "functions": {
     "api/[...route].ts": {
       "maxDuration": 60
