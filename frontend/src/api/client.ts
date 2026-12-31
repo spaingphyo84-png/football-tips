@@ -1,5 +1,11 @@
-const cleanBase = (value: unknown): string =>
-  typeof value === 'string' ? value.trim().replace(/\/+$/, '') : '';
+const cleanBase = (value: unknown): string => {
+  if (typeof value !== 'string') return '';
+  return value
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\/api$/i, '')
+    .replace(/^api$/i, '');
+};
 
 const configuredApiUrl = cleanBase(import.meta.env.VITE_API_URL);
 const renderApiUrl = cleanBase(import.meta.env.VITE_RENDER_API_URL);
