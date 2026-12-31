@@ -43,11 +43,16 @@ export interface VipExpirySummary {
  *
  * Archiving only hides matches from the Home feed; settled predictions remain in
  * the permanent public Track Record (history/stats do not filter archivedAt).
+ * Finished matches stay visible for 3 hours after kickoff, so noon archiving
+ * never removes a recently finished result that is still within that window.
  */
+export const POST_MATCH_VISIBLE_MS = 3 * 60 * 60 * 1000;
+
 export async function archiveOldMatches(now: Date = new Date()): Promise<ArchiveSummary> {
   const cycleStart = footballDayStart(now);
+  const archiveBefore = new Date(Math.min(cycleStart.getTime(), now.getTime() - POST_MATCH_VISIBLE_MS));
   const result = await prisma.match.updateMany({
-    where: { archivedAt: null, kickoff: { lt: cycleStart } },
+    where: { archivedAt: null, kickoff: { lt: archiveBefore } },
     data: { archivedAt: now },
   });
 

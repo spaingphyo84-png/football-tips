@@ -91,6 +91,13 @@ export function PredictionCard({
     (('isBanker' in prediction && prediction.isBanker === true) ||
       ('isSuperBanker' in prediction && prediction.isSuperBanker === true));
   const side = pickSide(prediction);
+  const finalScore =
+    match.status === 'FINISHED'
+      ? match.finalScore?.trim() ||
+        (match.homeScore != null && match.awayScore != null
+          ? `${match.homeScore} - ${match.awayScore}`
+          : null)
+      : null;
 
   return (
     <article
@@ -116,6 +123,11 @@ export function PredictionCard({
             <span className="break-words">{match.homeTeam}</span>{' '}
             <span className="font-normal text-slate-400">vs</span>{' '}
             <span className="break-words">{match.awayTeam}</span>
+            {finalScore && (
+              <span className="ml-2 rounded-md bg-slate-900 px-2 py-0.5 text-sm font-extrabold text-white dark:bg-white dark:text-slate-900">
+                {finalScore}
+              </span>
+            )}
           </h3>
         </div>
         <span

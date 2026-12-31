@@ -130,8 +130,8 @@ const en: Record<string, string> = {
   'pick.DRAW': 'Draw',
 
   'result.PENDING': 'Pending',
-  'result.WIN': 'Win',
-  'result.LOSS': 'Loss',
+  'result.WIN': 'WON ✅',
+  'result.LOSS': 'LOST ❌',
   'result.PUSH': 'Push',
   'result.VOID': 'Void',
   'result.HALF_WIN': 'Half win',
@@ -608,8 +608,8 @@ const my: Record<string, string> = {
   'pick.DRAW': 'သရေ',
 
   'result.PENDING': 'စောင့်ဆိုင်းနေ',
-  'result.WIN': 'အောင်ပွဲ',
-  'result.LOSS': 'ရှုံးပွဲ',
+  'result.WIN': 'အောင်ပွဲ ✅',
+  'result.LOSS': 'ရှုံးပွဲ ❌',
   'result.PUSH': 'သရေ',
   'result.VOID': 'ပယ်ဖျက်',
   'result.HALF_WIN': 'တစ်ဝက်အောင်ပွဲ',

@@ -818,9 +818,14 @@ export async function runAutoSlate(
       return 0;
     });
     const fetched = await fetchSlateFixtures(now);
+    // Always select earliest kickoffs first so tonight's immediate fixtures
+    // (0-24h) are never pushed out of the 40-fixture cap by tomorrow's games.
+    const orderedFixtures = [...fetched.fixtures].sort(
+      (a, b) => new Date(a.kickoff).getTime() - new Date(b.kickoff).getTime()
+    );
     // Anchor dedupe on the provider's own kickoff time, not the server clock,
     // so a drifted server cannot re-publish the same Football Day twice.
-    const kickoffTimes = fetched.fixtures
+    const kickoffTimes = orderedFixtures
       .map((fixture) => new Date(fixture.kickoff).getTime())
       .filter((time) => !Number.isNaN(time));
     const reference = kickoffTimes.length ? new Date(Math.min(...kickoffTimes)) : now;
@@ -830,7 +835,7 @@ export async function runAutoSlate(
     // (normalizes provider naming drift like "Ajax Amsterdam" vs "AFC Ajax").
     const incoming: SlateFixture[] = [];
     const seenCanonical = new Set<string>();
-    for (const fixture of fetched.fixtures) {
+    for (const fixture of orderedFixtures) {
       const key = canonicalFixtureKey(fixture.homeTeam, fixture.awayTeam);
       if (key && seenCanonical.has(key)) continue;
       if (isAlreadyPublished(fixture, publishedMatches)) continue;
@@ -939,6 +944,8 @@ export async function runAutoSlate(
       );
       if (index + batchSize < incoming.length && batchDelayMs > 0) await sleep(batchDelayMs);
     }
+
+    items.sort((a, b) => new Date(a.kickoff).getTime() - new Date(b.kickoff).getTime());
 
     const summary: AutoSlateSummary = {
       fetched: fetched.fixtures.length,

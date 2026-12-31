@@ -44,6 +44,7 @@ export const predictionsRouter = Router();
 
 const PUBLIC_ACTIVE_LOOKBACK_MS = 3 * 60 * 60 * 1000;
 const PUBLIC_ACTIVE_LOOKAHEAD_MS = 36 * 60 * 60 * 1000;
+const TONIGHT_VIP_WINDOW_MS = 24 * 60 * 60 * 1000;
 const VISITOR_TOP_UP_COOLDOWN_MS = 5 * 60 * 1000;
 const CRON_SYNC_LOCK_MS = 10 * 60 * 1000;
 let lastVisitorTopUpAt = 0;
@@ -51,6 +52,40 @@ let lastCronSyncAt = 0;
 let cronSyncInFlight = false;
 const VERCEL_CRON_AWAIT = Boolean(process.env.VERCEL);
 const CRON_AWAIT_DEADLINE_MS = 45_000;
+
+function activeHomeFeedWhere(
+  cycleStart: Date,
+  cycleEnd: Date,
+  activeFrom: Date,
+  activeTo: Date
+) {
+  return {
+    isSkipped: false,
+    match: {
+      archivedAt: null,
+      status: { not: 'VOID' },
+      OR: [
+        {
+          status: { not: 'FINISHED' },
+          OR: [
+            { kickoff: { gte: cycleStart, lte: cycleEnd } },
+            { kickoff: { gte: activeFrom, lte: activeTo } },
+          ],
+        },
+        { status: 'FINISHED', kickoff: { gte: activeFrom, lte: activeTo } },
+      ],
+    },
+  };
+}
+
+function byKickoffAsc(a: any, b: any): number {
+  return (
+    new Date(a.match?.kickoff ?? 0).getTime() - new Date(b.match?.kickoff ?? 0).getTime() ||
+    (a.displayOrder ?? 0) - (b.displayOrder ?? 0) ||
+    new Date(a.createdAt ?? 0).getTime() - new Date(b.createdAt ?? 0).getTime() ||
+    String(a.id).localeCompare(String(b.id))
+  );
+}
 
 const TIP_TYPES = [
   'HOME_WIN',
@@ -1059,23 +1094,9 @@ predictionsRouter.get('/', optionalAuth, async (req, res) => {
   // mismatch. Admins can request the full list (including archived cycles).
   const includeArchived = req.query.includeArchived === 'true' && req.user?.role === 'ADMIN';
   const predictions = await prisma.prediction.findMany({
-    where: includeArchived
-      ? {}
-      : {
-          isSkipped: false,
-          match: {
-            archivedAt: null,
-            status: { notIn: ['FINISHED', 'VOID'] },
-            OR: [
-              { kickoff: { gte: cycleStart, lte: cycleEnd } },
-              { kickoff: { gte: activeFrom, lte: activeTo } },
-            ],
-          },
-        },
+    where: includeArchived ? {} : activeHomeFeedWhere(cycleStart, cycleEnd, activeFrom, activeTo),
     include: { match: true },
-    // Display order is frozen at publish time so settled/lost cards never move
-    // or hand their Banker badge to another pick.
-    orderBy: [{ displayOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+    orderBy: [{ match: { kickoff: 'asc' } }, { displayOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
   });
   const serialized = predictions.map((prediction) => serializePrediction(prediction, canViewFull));
   const vipCount = serialized.filter((p) => !p.isFree).length;
@@ -1132,25 +1153,15 @@ predictionsRouter.get('/', optionalAuth, async (req, res) => {
   // Re-read after promotion when we may have just un-skipped rows.
   const finalPredictions = env.nodeEnv !== 'test'
     ? await prisma.prediction.findMany({
-        where: includeArchived
-          ? {}
-          : {
-              isSkipped: false,
-              match: {
-                archivedAt: null,
-                status: { notIn: ['FINISHED', 'VOID'] },
-                OR: [
-                  { kickoff: { gte: cycleStart, lte: cycleEnd } },
-                  { kickoff: { gte: activeFrom, lte: activeTo } },
-                ],
-              },
-            },
+        where: includeArchived ? {} : activeHomeFeedWhere(cycleStart, cycleEnd, activeFrom, activeTo),
         include: { match: true },
-        orderBy: [{ displayOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+        orderBy: [{ match: { kickoff: 'asc' } }, { displayOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
       })
     : predictions;
 
-  const finalSerialized = finalPredictions.map((prediction) => serializePrediction(prediction, canViewFull));
+  const finalSerialized = finalPredictions
+    .map((prediction) => serializePrediction(prediction, canViewFull))
+    .sort(byKickoffAsc);
   const finalVipCount = finalSerialized.filter((p) => !p.isFree).length;
   const finalSuperBankerCount = finalSerialized.filter((p) => !p.isFree && p.isBanker).length;
   const finalMaxVipConfidence = finalSerialized
@@ -1575,7 +1586,7 @@ async function publishSlateItem(
  * (or 1 when fewer than 5 matches) and every remaining match stays FREE so
  * Today's free picks are never empty.
  */
-async function finalizeAutoTiers(
+export async function finalizeAutoTiers(
   state: { createdIds: string[]; vipEligibleById: Map<string, boolean> }
 ): Promise<{ published: any[]; vip: number; free: number }> {
   if (!state.createdIds.length) return { published: [], vip: 0, free: 0 };
@@ -1602,11 +1613,15 @@ async function finalizeAutoTiers(
     orderBy: [{ confidence: 'desc' }, { publishedAt: 'asc' }, { id: 'asc' }],
   });
 
-  const maxVip = rows.length >= 5 ? 3 : rows.length >= 2 ? 1 : 0;
+  const tonightCutoff = now.getTime() + TONIGHT_VIP_WINDOW_MS;
+  const maxVip = rows.length >= 5 ? 3 : rows.length >= 2 ? 2 : 0;
   const ranked = [...rows].sort((a, b) => {
     const ea = state.vipEligibleById.get(a.id) !== false;
     const eb = state.vipEligibleById.get(b.id) !== false;
     if (ea !== eb) return ea ? -1 : 1;
+    const ta = new Date(a.match.kickoff).getTime() <= tonightCutoff;
+    const tb = new Date(b.match.kickoff).getTime() <= tonightCutoff;
+    if (ta !== tb) return ta ? -1 : 1;
     return b.confidence - a.confidence || a.publishedAt.getTime() - b.publishedAt.getTime();
   });
   const vipIds = new Set(ranked.slice(0, maxVip).map((row) => row.id));

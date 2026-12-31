@@ -67,16 +67,17 @@ export function HomePage() {
       predictionsQuery.data?.cycleEnd
     ) ||
     currentFootballDayWindowLabel();
-  const byDisplayOrder = (a: Prediction, b: Prediction) =>
+  const byKickoffAsc = (a: Prediction, b: Prediction) =>
+    new Date(a.match?.kickoff ?? 0).getTime() - new Date(b.match?.kickoff ?? 0).getTime() ||
     (a.displayOrder ?? 0) - (b.displayOrder ?? 0) ||
     new Date(a.publishedAt).getTime() - new Date(b.publishedAt).getTime() ||
     a.id.localeCompare(b.id);
   const freePicks = allPredictions
     .filter((prediction) => prediction.isFree && inSelectedLeague(prediction))
-    .sort(byDisplayOrder);
+    .sort(byKickoffAsc);
   const vipPicks = allPredictions
     .filter((prediction) => !prediction.isFree && inSelectedLeague(prediction))
-    .sort(byDisplayOrder);
+    .sort(byKickoffAsc);
 
   const vipStats = statsQuery.data?.vip;
   const vipStreak = statsQuery.data?.vipStreak;
