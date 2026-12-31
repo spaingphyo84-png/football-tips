@@ -9,11 +9,8 @@ const cleanBase = (value: unknown): string => {
 
 const configuredApiUrl = cleanBase(import.meta.env.VITE_API_URL);
 const renderApiUrl = cleanBase(import.meta.env.VITE_RENDER_API_URL);
-const isVercel =
-  Boolean(import.meta.env.VERCEL) ||
-  (typeof window !== 'undefined' && window.location.hostname.endsWith('.vercel.app'));
 
-export const API_URL = configuredApiUrl || (isVercel ? '/api' : renderApiUrl || '/api');
+export const API_URL = configuredApiUrl;
 export const FALLBACK_API_URL = renderApiUrl && renderApiUrl !== API_URL ? renderApiUrl : '';
 
 const TOKEN_KEY = 'tipkick_token';
