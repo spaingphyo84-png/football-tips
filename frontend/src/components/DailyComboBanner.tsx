@@ -85,31 +85,47 @@ export function DailyComboBanner({ combo }: DailyComboBannerProps) {
                 <div
                   key={leg.index}
                   data-testid={`daily-combo-leg-${leg.index}`}
-                  className="flex flex-col justify-between space-y-3 rounded-2xl border border-amber-400/35 bg-gradient-to-b from-amber-500/15 to-amber-500/5 p-4"
+                  data-locked="true"
+                  className="flex flex-col justify-between space-y-3 rounded-2xl border border-amber-400/40 bg-gradient-to-b from-amber-500/15 to-amber-500/5 p-4 shadow-inner"
                 >
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between text-xs font-semibold text-amber-200">
-                      <span>{legLabel}</span>
-                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-400/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-200">
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2 text-xs font-semibold text-amber-200">
+                      <span>
+                        {legLabel} · {t('home.combo.vipBanker')}
+                      </span>
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-400/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-200 ring-1 ring-amber-300/30">
                         <LockIcon className="h-3 w-3" />
                         VIP
                       </span>
                     </div>
-                    <p className="text-sm font-bold text-amber-100">{t('home.combo.vipBanker')}</p>
-                    {leg.league && (
-                      <p className="text-[11px] text-amber-100/60">{leg.league}</p>
-                    )}
-                    <div className="space-y-1 rounded-xl bg-slate-950/40 px-3 py-2.5 text-center text-xs font-semibold text-slate-300/70">
-                      <p>•••••• vs ••••••</p>
-                      <p className="text-amber-300/80">???</p>
+
+                    <div
+                      data-testid="daily-combo-leg-3-blurred"
+                      className="relative flex min-h-[124px] flex-col items-center justify-center overflow-hidden rounded-xl bg-slate-950/60 px-3 py-5 ring-1 ring-amber-400/15"
+                    >
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none flex select-none flex-col items-center gap-2.5 blur-md"
+                      >
+                        <div className="h-3.5 w-36 rounded-full bg-emerald-200/40" />
+                        <div className="h-2.5 w-24 rounded-full bg-emerald-100/25" />
+                        <div className="mt-1 h-8 w-44 rounded-lg bg-amber-300/40" />
+                      </div>
+                      <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-950/20">
+                        <span className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-amber-400/20 text-amber-300 shadow-lg ring-1 ring-amber-300/50 backdrop-blur-sm">
+                          <LockIcon className="h-5 w-5" />
+                        </span>
+                      </div>
                     </div>
-                    <p className="text-[11px] leading-relaxed text-amber-100/70">
+
+                    <p className="text-[11px] leading-relaxed text-amber-100/80">
                       {t('home.combo.lockedHint')}
                     </p>
                   </div>
                   <Link
                     to="/subscribe"
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-3 py-2.5 text-sm font-extrabold text-slate-950 shadow-md transition hover:bg-amber-300"
+                    data-testid="daily-combo-unlock-cta"
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-3 py-2.5 text-sm font-extrabold text-slate-950 shadow-lg shadow-amber-500/10 transition hover:bg-amber-300"
                   >
                     <LockIcon className="h-4 w-4" />
                     {t('home.combo.unlockLeg3')}

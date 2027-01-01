@@ -32,7 +32,9 @@ interface PredictionsResponse {
 export function HomePage() {
   const { t } = useI18n();
   const { user } = useAuth();
-  const scope = user?.id ?? 'guest';
+  const scope = user
+    ? `${user.id}:${user.role}:${user.vipActive ?? ''}:${user.vipExpiresAt ?? ''}`
+    : 'guest';
 
   const [selectedLeague, setSelectedLeague] = useState('ALL');
 

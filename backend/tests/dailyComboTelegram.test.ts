@@ -8,7 +8,14 @@ import {
   TELEGRAM_APP_URL,
   type DailyDigestInput,
 } from '../src/services/telegramBroadcast';
-import { serializeDailyCombo } from '../src/services/dailyCombo';
+import {
+  serializeDailyCombo,
+  selectBestThreeFoldLegs,
+  LEG_TARGET_MIN_ODDS,
+  LEG_TARGET_MAX_ODDS,
+  COMBO_TARGET_MIN_ODDS,
+  COMBO_TARGET_MAX_ODDS,
+} from '../src/services/dailyCombo';
 import { adminToken, app, createPrediction, registerUser, request } from './helpers';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -72,8 +79,39 @@ describe('Daily 3-Fold Combo endpoints', () => {
     expect(leg3.awayTeam).toBeNull();
     expect(leg3.code).toBeNull();
     expect(leg3.tipType).toBeNull();
+    expect(leg3.pickLabel).toBeNull();
+    expect(leg3.market).toBeNull();
+    expect(leg3.probability).toBeNull();
     expect(leg3.decimalOdds).toBeNull();
     expect(leg3.predictionId).toBeNull();
+    expect(leg3.isFree).toBeNull();
+    expect(leg3.league).toBeNull();
+
+    expect(guestRoot.body.combo.legs[2].locked).toBe(true);
+    expect(guestRoot.body.combo.legs[2].homeTeam).toBeNull();
+
+    const { token: freeToken } = await registerUser();
+    const freeRes = await request(app)
+      .get('/api/predictions/daily-combo')
+      .set('Authorization', `Bearer ${freeToken}`);
+    expect(freeRes.status).toBe(200);
+    expect(freeRes.body.canViewFull).toBe(false);
+    expect(freeRes.body.combo.legs[2].locked).toBe(true);
+    expect(freeRes.body.combo.legs[2].homeTeam).toBeNull();
+    expect(freeRes.body.combo.legs[2].decimalOdds).toBeNull();
+
+    const { token: expiredVipToken, user: expiredVipUser } = await registerUser();
+    await prisma.user.update({
+      where: { id: expiredVipUser.id },
+      data: { role: 'VIP', vipExpiresAt: new Date(Date.now() - 3600 * 1000) },
+    });
+    const expiredVipRes = await request(app)
+      .get('/api/predictions/daily-combo')
+      .set('Authorization', `Bearer ${expiredVipToken}`);
+    expect(expiredVipRes.status).toBe(200);
+    expect(expiredVipRes.body.canViewFull).toBe(false);
+    expect(expiredVipRes.body.combo.legs[2].locked).toBe(true);
+    expect(expiredVipRes.body.combo.legs[2].homeTeam).toBeNull();
 
     const { token: vipToken, user: vipUser } = await registerUser();
     await prisma.user.update({
@@ -91,6 +129,15 @@ describe('Daily 3-Fold Combo endpoints', () => {
     expect(vipCombo.legs[2].homeTeam).toBeTruthy();
     expect(vipCombo.legs[2].decimalOdds).toBeGreaterThan(1);
 
+    const adminRes = await request(app)
+      .get('/api/predictions/daily-combo')
+      .set('Authorization', `Bearer ${admin}`);
+    expect(adminRes.status).toBe(200);
+    expect(adminRes.body.canViewFull).toBe(true);
+    expect(adminRes.body.combo.legs[2].locked).toBe(false);
+    expect(adminRes.body.combo.legs[2].homeTeam).toBe(vipCombo.legs[2].homeTeam);
+    expect(adminRes.body.combo.legs[2].code).toBe(vipCombo.legs[2].code);
+
     const expectedCombined =
       Math.round(
         vipCombo.legs.reduce((acc: number, leg: any) => acc * leg.decimalOdds, 1) * 100
@@ -98,8 +145,17 @@ describe('Daily 3-Fold Combo endpoints', () => {
     expect(guestCombo.combinedOdds).toBe(expectedCombined);
     expect(vipCombo.combinedOdds).toBe(expectedCombined);
 
+    expect(vipCombo.combinedOdds).toBeGreaterThanOrEqual(COMBO_TARGET_MIN_ODDS);
+    expect(vipCombo.combinedOdds).toBeLessThanOrEqual(COMBO_TARGET_MAX_ODDS);
+    for (const leg of vipCombo.legs) {
+      expect(leg.decimalOdds).toBeGreaterThanOrEqual(LEG_TARGET_MIN_ODDS);
+      expect(leg.decimalOdds).toBeLessThanOrEqual(LEG_TARGET_MAX_ODDS);
+    }
+
     expect(JSON.stringify(guestCombo.legs[2])).not.toContain(vipCombo.legs[2].homeTeam);
+    expect(JSON.stringify(guestCombo.legs[2])).not.toContain(vipCombo.legs[2].awayTeam);
     expect(JSON.stringify(guestRoot.body.combo.legs[2])).not.toContain(vipCombo.legs[2].homeTeam);
+    expect(JSON.stringify(freeRes.body.combo.legs[2])).not.toContain(vipCombo.legs[2].homeTeam);
   });
 
   it('never leaks Leg 3 teams even if leg 3 row is from free picks', () => {
@@ -162,7 +218,110 @@ describe('Daily 3-Fold Combo endpoints', () => {
     expect(raw).not.toContain('SecretAwayXYZ');
     expect(raw).not.toContain('secret-vip-id');
     expect(raw).not.toContain('1.55');
+    expect(raw).not.toContain('Secret League');
     expect(serialized.combinedOdds).toBe(3.25);
+  });
+
+  describe('selectBestThreeFoldLegs odds targeting', () => {
+    function makeCandidate(
+      matchId: string,
+      odds: number,
+      probability: number,
+      extra: Partial<{
+        predictionId: string;
+        startedRank: number;
+        market: 'DOUBLE_CHANCE' | '1X2';
+        code: '1X' | 'X2' | '1' | '2';
+      }> = {}
+    ) {
+      const market = extra.market ?? '1X2';
+      const code = extra.code ?? '1';
+      return {
+        matchId,
+        predictionId: extra.predictionId ?? `pred-${matchId}-${code}-${odds}`,
+        isFree: false,
+        league: 'Test League',
+        homeTeam: `Home ${matchId}`,
+        awayTeam: `Away ${matchId}`,
+        kickoff: new Date(Date.now() + 3 * 3600 * 1000).toISOString(),
+        market,
+        code,
+        tipType: market === 'DOUBLE_CHANCE' ? ('DOUBLE_CHANCE' as const) : ('HOME_WIN' as const),
+        decimalOdds: odds,
+        probability,
+        pickLabel: code === '1' ? `Home ${matchId} Win` : `Pick ${code}`,
+        startedRank: extra.startedRank ?? 0,
+      };
+    }
+
+    it('prefers 1.28-1.65 legs with 2.10-3.80 combined odds over tiny 1.05 DC legs', () => {
+      const candidates = [
+        makeCandidate('m1', 1.05, 0.95, { market: 'DOUBLE_CHANCE', code: '1X' }),
+        makeCandidate('m2', 1.06, 0.94, { market: 'DOUBLE_CHANCE', code: '1X' }),
+        makeCandidate('m3', 1.08, 0.92, { market: 'DOUBLE_CHANCE', code: 'X2' }),
+        makeCandidate('m4', 1.1, 0.9, { market: 'DOUBLE_CHANCE', code: '1X' }),
+        makeCandidate('m1', 1.12, 0.86, { predictionId: 'm1-ml' }),
+        makeCandidate('m2', 1.14, 0.84, { predictionId: 'm2-ml' }),
+        makeCandidate('t1', 1.32, 0.74, { predictionId: 't1-ml' }),
+        makeCandidate('t1', 1.18, 0.84, { market: 'DOUBLE_CHANCE', code: '1X' }),
+        makeCandidate('t2', 1.45, 0.67, { predictionId: 't2-ml' }),
+        makeCandidate('t3', 1.58, 0.62, { predictionId: 't3-ml' }),
+      ];
+
+      const legs = selectBestThreeFoldLegs(candidates);
+      expect(legs).toHaveLength(3);
+      for (const leg of legs) {
+        expect(leg.decimalOdds).toBeGreaterThanOrEqual(LEG_TARGET_MIN_ODDS);
+        expect(leg.decimalOdds).toBeLessThanOrEqual(LEG_TARGET_MAX_ODDS);
+      }
+      const combined = Math.round(legs.reduce((acc, l) => acc * l.decimalOdds, 1) * 100) / 100;
+      expect(combined).toBeGreaterThanOrEqual(COMBO_TARGET_MIN_ODDS);
+      expect(combined).toBeLessThanOrEqual(COMBO_TARGET_MAX_ODDS);
+      expect(combined).toBeGreaterThan(2);
+    });
+
+    it('never picks two legs from the same match', () => {
+      const candidates = [
+        makeCandidate('m1', 1.35, 0.72, { predictionId: 'm1-a', code: '1' }),
+        makeCandidate('m1', 1.38, 0.7, { predictionId: 'm1-b', code: '2' }),
+        makeCandidate('m2', 1.42, 0.68, { predictionId: 'm2-pick' }),
+        makeCandidate('m3', 1.48, 0.64, { predictionId: 'm3-pick' }),
+      ];
+      const legs = selectBestThreeFoldLegs(candidates);
+      expect(legs).toHaveLength(3);
+      const ids = legs.map((l) => l.predictionId);
+      expect(new Set(ids).size).toBe(3);
+      expect(ids).toContain('m2-pick');
+      expect(ids).toContain('m3-pick');
+      expect(ids.filter((id) => id === 'm1-a' || id === 'm1-b')).toHaveLength(1);
+    });
+
+    it('prefers unstarted matches when enough unstarted legs are available', () => {
+      const candidates = [
+        makeCandidate('s1', 1.35, 0.74, { predictionId: 'started-1', startedRank: 1 }),
+        makeCandidate('s2', 1.38, 0.72, { predictionId: 'started-2', startedRank: 1 }),
+        makeCandidate('s3', 1.4, 0.7, { predictionId: 'started-3', startedRank: 1 }),
+        makeCandidate('u1', 1.36, 0.71, { predictionId: 'unstarted-1', startedRank: 0 }),
+        makeCandidate('u2', 1.44, 0.66, { predictionId: 'unstarted-2', startedRank: 0 }),
+        makeCandidate('u3', 1.52, 0.63, { predictionId: 'unstarted-3', startedRank: 0 }),
+      ];
+      const legs = selectBestThreeFoldLegs(candidates);
+      const ids = legs.map((l) => l.predictionId);
+      expect(ids.sort()).toEqual(['unstarted-1', 'unstarted-2', 'unstarted-3'].sort());
+    });
+
+    it('avoids duplicate matchIds when input contains duplicate rows for one match', () => {
+      const candidates = [
+        makeCandidate('m1', 1.35, 0.72, { predictionId: 'dup-1' }),
+        makeCandidate('m1', 1.35, 0.72, { predictionId: 'dup-2' }),
+        makeCandidate('m2', 1.45, 0.66),
+        makeCandidate('m3', 1.5, 0.62),
+      ];
+      const legs = selectBestThreeFoldLegs(candidates);
+      const m1Selected = legs.filter((l) => l.predictionId.startsWith('dup-'));
+      expect(m1Selected).toHaveLength(1);
+      expect(legs).toHaveLength(3);
+    });
   });
 });
 
