@@ -9,7 +9,16 @@ const FAILURE_RETRY_COOLDOWN_MS = 30 * 60 * 1000;
 
 let lastSuccessfulDigestDay: string | null = null;
 let lastDigestAttemptAt = 0;
-let digestInFlight: Promise<{ sent: boolean; skipped: boolean; reason?: string }> | null = null;
+
+export interface DailyBroadcastResult {
+  sent: boolean;
+  skipped: boolean;
+  reason?: string;
+  channelId?: string;
+  error?: string;
+}
+
+let digestInFlight: Promise<DailyBroadcastResult> | null = null;
 
 export interface DailyDigestFreePick {
   league: string;
@@ -122,13 +131,18 @@ export function buildDailyDigestMessage(input: DailyDigestInput): string {
   return lines.join('\n');
 }
 
-export async function sendTelegramChannelMessage(
+async function sendTelegramChannelMessageDetailed(
   message: string,
   keyboard?: ReturnType<typeof buildDailyDigestKeyboard>
-): Promise<boolean> {
+): Promise<{ ok: boolean; error?: string }> {
   const token = env.telegram.botToken;
   const chatId = getTelegramChannelId();
-  if (!token || !chatId) return false;
+  if (!token || !chatId) {
+    return {
+      ok: false,
+      error: 'TELEGRAM_BOT_TOKEN or TELEGRAM_CHANNEL_ID is not configured on the server.',
+    };
+  }
 
   try {
     const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
@@ -143,10 +157,36 @@ export async function sendTelegramChannelMessage(
       }),
       signal: AbortSignal.timeout(10_000),
     });
-    return response.ok;
-  } catch {
-    return false;
+    if (response.ok) return { ok: true };
+
+    let description: string | undefined;
+    try {
+      const payload = (await response.json()) as { description?: string } | null;
+      if (payload && typeof payload.description === 'string' && payload.description.trim()) {
+        description = payload.description.trim();
+      }
+    } catch {
+      description = undefined;
+    }
+    const status = typeof response.status === 'number' ? response.status : 0;
+    return {
+      ok: false,
+      error: description || (status ? `Telegram HTTP ${status}` : 'Telegram API request failed'),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Telegram request error: ${(err as Error)?.message || 'network_error'}`,
+    };
   }
+}
+
+export async function sendTelegramChannelMessage(
+  message: string,
+  keyboard?: ReturnType<typeof buildDailyDigestKeyboard>
+): Promise<boolean> {
+  const result = await sendTelegramChannelMessageDetailed(message, keyboard);
+  return result.ok;
 }
 
 export async function collectDailyDigestInput(now: Date = new Date()): Promise<DailyDigestInput> {
@@ -220,9 +260,14 @@ export function resetTelegramBroadcastStateForTests(): void {
 
 export async function broadcastDailySlateDigest(
   options: { now?: Date; force?: boolean } = {}
-): Promise<{ sent: boolean; skipped: boolean; reason?: string }> {
+): Promise<DailyBroadcastResult> {
   if (!isTelegramDigestConfigured()) {
-    return { sent: false, skipped: true, reason: 'telegram_not_configured' };
+    return {
+      sent: false,
+      skipped: true,
+      reason: 'telegram_not_configured',
+      error: 'TELEGRAM_BOT_TOKEN or TELEGRAM_CHANNEL_ID is not configured on the server.',
+    };
   }
 
   const now = options.now ?? new Date();
@@ -240,23 +285,34 @@ export async function broadcastDailySlateDigest(
     return digestInFlight;
   }
 
+  const channelId = getTelegramChannelId();
   lastDigestAttemptAt = Date.now();
   digestInFlight = (async () => {
     try {
       const input = await collectDailyDigestInput(now);
-      const sent = await sendTelegramChannelMessage(
+      const delivery = await sendTelegramChannelMessageDetailed(
         buildDailyDigestMessage(input),
         buildDailyDigestKeyboard(input.appUrl)
       );
-      if (sent) lastSuccessfulDigestDay = dayKey;
-      return sent
-        ? { sent: true, skipped: false }
-        : { sent: false, skipped: false, reason: 'telegram_api_failed' };
-    } catch (err) {
+      if (delivery.ok) {
+        lastSuccessfulDigestDay = dayKey;
+        return { sent: true, skipped: false, channelId };
+      }
       return {
         sent: false,
         skipped: false,
-        reason: (err as Error)?.message || 'broadcast_error',
+        reason: 'telegram_api_failed',
+        channelId,
+        error: delivery.error || 'Telegram API request failed',
+      };
+    } catch (err) {
+      const message = (err as Error)?.message || 'broadcast_error';
+      return {
+        sent: false,
+        skipped: false,
+        reason: message,
+        channelId,
+        error: message,
       };
     } finally {
       digestInFlight = null;

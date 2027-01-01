@@ -292,6 +292,10 @@ const en: Record<string, string> = {
   'admin.maintenance.checkError': 'Auto-sync failed: {message}',
   'admin.maintenance.slate': '🤖 Auto-Sync Today\'s Matches',
   'admin.maintenance.slating': 'Auto-syncing today\'s matches…',
+  'admin.maintenance.broadcastTelegram': '📢 Broadcast Telegram Now',
+  'admin.maintenance.broadcastTelegramSending': 'Broadcasting to Telegram…',
+  'admin.maintenance.broadcastTelegramSent': 'Sent to {channel}',
+  'admin.maintenance.broadcastTelegramFailed': 'Broadcast to {channel} failed: {message}',
   'admin.maintenance.slateDone':
     'Fetched {fetched} fixture(s); auto-published {published} (VIP {vip}, FREE {free}), skipped {skipped}.',
   'admin.maintenance.slateNone': 'No upcoming major-league fixtures to auto-publish today.',
@@ -806,6 +810,10 @@ const my: Record<string, string> = {
   'admin.maintenance.checkError': 'Auto-Sync မအောင်မြင်ပါ- {message}',
   'admin.maintenance.slate': '🤖 ယနေ့ပွဲများကို Auto-Sync လုပ်ရန်',
   'admin.maintenance.slating': 'ယနေ့ပွဲများ အလိုအလျောက် ရယူနေသည်…',
+  'admin.maintenance.broadcastTelegram': '📢 Telegram သို့ ချက်ချင်း Broadcast လုပ်ရန်',
+  'admin.maintenance.broadcastTelegramSending': 'Telegram သို့ Broadcast ပို့နေပါသည်…',
+  'admin.maintenance.broadcastTelegramSent': 'Sent to {channel}',
+  'admin.maintenance.broadcastTelegramFailed': 'Broadcast မအောင်မြင်ပါ ({channel}): {message}',
   'admin.maintenance.slateDone':
     'ပွဲ {fetched} ပွဲ ရယူပြီး {published} ပွဲ ထုတ်ဝေခဲ့ပြီး (VIP {vip}, FREE {free})၊ ကျော် {skipped} ပွဲ။',
   'admin.maintenance.slateNone': 'ယနေ့ Auto-ထုတ်ဝေရန် ထိပ်တန်းလိဂ် ပွဲအသစ် မရှိပါ။',

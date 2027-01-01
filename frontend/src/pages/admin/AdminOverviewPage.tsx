@@ -52,6 +52,14 @@ interface Pre2027CleanupResponse {
     notes?: string;
   };
 }
+interface TelegramBroadcastResponse {
+  sent?: boolean;
+  skipped?: boolean;
+  reason?: string;
+  channelId?: string | null;
+  error?: string | null;
+  configured?: boolean;
+}
 interface SlateResponse {
   summary?: {
     fetched: number;
@@ -515,6 +523,44 @@ function DailyMaintenancePanel() {
       setError(t('admin.maintenance.slateError', { message: (err as Error).message })),
   });
 
+  const broadcastTelegramMutation = useMutation({
+    mutationFn: () =>
+      api.post<TelegramBroadcastResponse>('/api/predictions/broadcast-telegram', { force: true }),
+    onSuccess: (data) => {
+      const channel = data.channelId?.trim() || 'Telegram';
+      if (data.sent) {
+        const text = t('admin.maintenance.broadcastTelegramSent', { channel });
+        setError(null);
+        setMessage(text);
+        window.alert(text);
+        return;
+      }
+      const detail =
+        data.error ||
+        data.reason ||
+        (data.configured === false
+          ? 'TELEGRAM_BOT_TOKEN or TELEGRAM_CHANNEL_ID is not configured on the server.'
+          : 'Telegram API did not confirm delivery.');
+      const text = t('admin.maintenance.broadcastTelegramFailed', {
+        channel,
+        message: detail,
+      });
+      setMessage(null);
+      setError(text);
+      window.alert(text);
+    },
+    onError: (err) => {
+      const detail = (err as Error).message || 'Request failed';
+      const text = t('admin.maintenance.broadcastTelegramFailed', {
+        channel: 'Telegram',
+        message: detail,
+      });
+      setMessage(null);
+      setError(text);
+      window.alert(text);
+    },
+  });
+
   const clearPendingMutation = useMutation({
     mutationFn: () => api.post<ClearPendingResponse>('/api/matches/clear-pending'),
     onSuccess: (data) => {
@@ -584,6 +630,7 @@ function DailyMaintenancePanel() {
     archiveMutation.isPending ||
     checkMutation.isPending ||
     slateMutation.isPending ||
+    broadcastTelegramMutation.isPending ||
     clearPendingMutation.isPending ||
     resetOcrMutation.isPending ||
     purgePre2027Mutation.isPending;
@@ -630,6 +677,17 @@ function DailyMaintenancePanel() {
           {slateMutation.isPending
             ? t('admin.maintenance.slating')
             : t('admin.maintenance.slate')}
+        </button>
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => broadcastTelegramMutation.mutate()}
+          disabled={pending}
+          data-testid="broadcast-telegram-now"
+        >
+          {broadcastTelegramMutation.isPending
+            ? t('admin.maintenance.broadcastTelegramSending')
+            : t('admin.maintenance.broadcastTelegram')}
         </button>
       </div>
 

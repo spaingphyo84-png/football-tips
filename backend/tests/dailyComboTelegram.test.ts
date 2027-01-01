@@ -458,7 +458,7 @@ describe('Telegram daily digest', () => {
 
     const now = new Date();
     const first = await broadcastDailySlateDigest({ now, force: false });
-    expect(first).toEqual({ sent: true, skipped: false });
+    expect(first).toEqual({ sent: true, skipped: false, channelId: '@vip_digest_channel' });
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe('https://api.telegram.org/bottest-digest-token/sendMessage');
     expect(calls[0].body.chat_id).toBe('@vip_digest_channel');
@@ -485,5 +485,49 @@ describe('Telegram daily digest', () => {
     expect(result.skipped).toBe(true);
     expect(result.reason).toBe('telegram_not_configured');
     expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('POST /broadcast-telegram returns channelId on success and Telegram error details on failure', async () => {
+    const admin = await adminToken();
+    env.telegram.botToken = 'test-digest-token';
+    env.telegram.channelId = '@SPP369promocode';
+    env.telegram.freeChannelId = '';
+    resetTelegramBroadcastStateForTests();
+
+    const guestRes = await request(app).post('/api/predictions/broadcast-telegram').send({});
+    expect([401, 403]).toContain(guestRes.status);
+
+    global.fetch = jest.fn(async () => ({
+      ok: false,
+      status: 403,
+      json: async () => ({
+        ok: false,
+        error_code: 403,
+        description: 'Forbidden: bot is not a member of the channel chat',
+      }),
+    })) as unknown as typeof fetch;
+
+    const failRes = await request(app)
+      .post('/api/predictions/broadcast-telegram')
+      .set('Authorization', `Bearer ${admin}`)
+      .send({ force: true });
+    expect(failRes.status).toBe(200);
+    expect(failRes.body.sent).toBe(false);
+    expect(failRes.body.channelId).toBe('@SPP369promocode');
+    expect(failRes.body.error).toContain('Forbidden: bot is not a member of the channel chat');
+
+    resetTelegramBroadcastStateForTests();
+    global.fetch = jest.fn(async () => ({
+      ok: true,
+      json: async () => ({ ok: true }),
+    })) as unknown as typeof fetch;
+
+    const okRes = await request(app)
+      .post('/api/predictions/broadcast-telegram')
+      .set('Authorization', `Bearer ${admin}`)
+      .send({ force: true });
+    expect(okRes.status).toBe(200);
+    expect(okRes.body.sent).toBe(true);
+    expect(okRes.body.channelId).toBe('@SPP369promocode');
   });
 });
