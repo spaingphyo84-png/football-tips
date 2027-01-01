@@ -2,7 +2,7 @@ import { env } from '../config/env';
 import { prisma } from '../lib/prisma';
 import { computeStats } from '../utils/stats';
 import { footballDayStart, footballDayEnd } from '../utils/bettingDay';
-import { buildDailyThreeFoldCombo, serializeDailyCombo, type SerializedDailyCombo, type SerializedDailyComboLeg } from './dailyCombo';
+import { buildDailyThreeFoldCombo, serializeDailyCombo, type SerializedDailyCombo } from './dailyCombo';
 
 export const TELEGRAM_APP_URL = 'https://football-tips-five.vercel.app';
 const FAILURE_RETRY_COOLDOWN_MS = 30 * 60 * 1000;
@@ -28,12 +28,19 @@ export interface DailyDigestFreePick {
   tipType: string;
   confidence: number;
   code?: string | null;
+  kickoff?: string | null;
+}
+
+export interface DailyDigestMatchup {
+  homeTeam: string;
+  awayTeam: string;
 }
 
 export interface DailyDigestInput {
   dateLabel: string;
   freePicks: DailyDigestFreePick[];
   combo: SerializedDailyCombo;
+  comboMatchups?: Array<DailyDigestMatchup | null>;
   overallWinRate: number;
   overallWins: number;
   overallDecisive: number;
@@ -51,27 +58,45 @@ function escapeHtml(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function formatMarketLabel(tipType: string, code: string | null | undefined, fallback: string): string {
-  if (tipType === 'DOUBLE_CHANCE') {
-    const dc = code === 'X2' ? 'X2' : '1X';
-    return dc === '1X' ? '1X (အိမ်ကွင်း သို့မဟုတ် သရေ)' : 'X2 (သရေ သို့မဟုတ် အဝေးကွင်း)';
+function formatKickoffMmt(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Yangon',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(date);
+  } catch {
+    return null;
   }
-  if (tipType === 'HOME_WIN' || code === '1') return '1 (အိမ်ကွင်း အနိုင်ရ)';
-  if (tipType === 'AWAY_WIN' || code === '2') return '2 (အဝေးကွင်း အနိုင်ရ)';
-  return escapeHtml(fallback);
 }
 
-function formatComboLegLine(leg: SerializedDailyComboLeg | undefined, slot: number): string {
+function resolveComboMatchup(input: DailyDigestInput, slotIndex: number): DailyDigestMatchup | null {
+  const fromMatchups = input.comboMatchups?.[slotIndex];
+  if (fromMatchups && fromMatchups.homeTeam && fromMatchups.awayTeam) {
+    return fromMatchups;
+  }
+  const leg = input.combo.legs[slotIndex];
+  if (leg && !leg.placeholder && leg.homeTeam && leg.awayTeam) {
+    return { homeTeam: leg.homeTeam, awayTeam: leg.awayTeam };
+  }
+  return null;
+}
+
+function formatComboTeaserLine(input: DailyDigestInput, slot: number): string {
   const icon = slot === 1 ? '1️⃣' : slot === 2 ? '2️⃣' : '3️⃣';
-  if (!leg || leg.placeholder) {
-    return `${icon} ဖြည့်ဆည်းမည် (Coming soon)`;
+  const tag = slot < 3 ? 'Leg 1 & 2: Free on Website' : 'Leg 3: VIP Banker 🔒';
+  const matchup = resolveComboMatchup(input, slot - 1);
+  if (matchup) {
+    return `${icon} ${escapeHtml(matchup.homeTeam)} vs ${escapeHtml(matchup.awayTeam)} — ${tag}`;
   }
-  if (leg.locked) {
-    return `${icon} 🔒 VIP Banker Leg — VIP အဖွဲ့ဝင်များသာ ကြည့်နိုင်ပါသည်`;
+  if (slot === 3) {
+    return `${icon} ${tag}`;
   }
-  const matchLabel = escapeHtml(`${leg.homeTeam ?? ''} vs ${leg.awayTeam ?? ''}`);
-  const pickLabel = formatMarketLabel(String(leg.tipType ?? ''), leg.code, String(leg.pickLabel ?? ''));
-  return `${icon} ${matchLabel}\n     ➜ <b>${pickLabel}</b> @ ${leg.decimalOdds ?? '-'}`;
+  return `${icon} ဖြည့်ဆည်းမည် (Coming soon) — ${tag}`;
 }
 
 export function getTelegramChannelId(): string {
@@ -85,12 +110,13 @@ export function isTelegramDigestConfigured(): boolean {
 export function buildDailyDigestKeyboard(appUrl: string = TELEGRAM_APP_URL) {
   return {
     inline_keyboard: [
-      [{ text: '🔗 အသေးစိတ် အကြံပြုချက် နှင့် VIP ကြည့်ရန်', url: appUrl }],
+      [{ text: '🔗 အခမဲ့ အပြည့်အစုံ ကြည့်ရှုရန် (Website)', url: appUrl }],
     ],
   };
 }
 
 export function buildDailyDigestMessage(input: DailyDigestInput): string {
+  const siteUrl = input.appUrl || TELEGRAM_APP_URL;
   const lines: string[] = [];
   lines.push(`📅 <b>နေ့စဉ် ဘောလုံး အကြံပြုချက် (${escapeHtml(input.dateLabel)})</b>`);
   lines.push('');
@@ -98,35 +124,46 @@ export function buildDailyDigestMessage(input: DailyDigestInput): string {
   if (input.freePicks.length) {
     for (const pick of input.freePicks.slice(0, 3)) {
       lines.push(
-        `• <b>${escapeHtml(pick.homeTeam)}</b> vs <b>${escapeHtml(pick.awayTeam)}</b> (${escapeHtml(pick.league)})`
+        `⚽ <b>${escapeHtml(pick.homeTeam)} vs ${escapeHtml(pick.awayTeam)}</b> (${escapeHtml(pick.league)}) — ယုံကြည်မှု ${pick.confidence}%`
       );
-      lines.push(
-        `   ✔ ${formatMarketLabel(pick.tipType, pick.code, pick.tip)} — ယုံကြည်မှု ${pick.confidence}%`
-      );
+      const kickoffMmt = formatKickoffMmt(pick.kickoff);
+      if (kickoffMmt) {
+        lines.push(`   ⏰ Kickoff: ${kickoffMmt} MMT`);
+      }
     }
+    lines.push('👉 Free အကြံပြုချက် အပြည့်အစုံအတွက် Website တွင် ဝင်ကြည့်ပါ။');
   } else {
     lines.push('• ယနေ့ Free အကြံပြုချက် ပြင်ဆင်နေဆဲပါ။');
   }
 
   lines.push('');
-  lines.push('🎯 <b>အပိုင် ၃ ပွဲတွဲ မောင်း (3-Fold Safe Combo)</b>');
-  lines.push(formatComboLegLine(input.combo.legs[0], 1));
-  lines.push(formatComboLegLine(input.combo.legs[1], 2));
-  lines.push(formatComboLegLine(input.combo.legs[2], 3));
-  if (input.combo.combinedOdds != null) {
-    lines.push(`💰 <b>စုစုပေါင်း Odds:</b> ${input.combo.combinedOdds}`);
+  const oddsPart =
+    input.combo.combinedOdds != null ? ` — စုစုပေါင်း Odds: <b>${input.combo.combinedOdds}</b>` : '';
+  lines.push(`🎯 <b>အပိုင် ၃ ပွဲတွဲ မောင်း (3-Fold Safe Combo)</b>${oddsPart}`);
+  lines.push(formatComboTeaserLine(input, 1));
+  lines.push(formatComboTeaserLine(input, 2));
+  lines.push(formatComboTeaserLine(input, 3));
+
+  const showOverallRate = input.overallWinRate >= 0.6;
+  const showVipRate = input.vipWinRate >= 0.6;
+  if (showOverallRate || showVipRate) {
+    lines.push('');
+    lines.push('📊 <b>တိုက်ရိုက်အနိုင်အနှုန်း (Live Track Record)</b>');
+    if (showOverallRate) {
+      lines.push(
+        `• အခြေခံ/ယေဘုယျ: <b>${formatRatePct(input.overallWinRate)}</b> (${input.overallWins}/${input.overallDecisive})`
+      );
+    }
+    if (showVipRate) {
+      lines.push(
+        `• VIP အကြံပြုချက်: <b>${formatRatePct(input.vipWinRate)}</b> (${input.vipWins}/${input.vipDecisive})`
+      );
+    }
   }
 
   lines.push('');
-  lines.push('📊 <b>တိုက်ရိုက်အနိုင်အနှုန်း (Live Track Record)</b>');
-  lines.push(
-    `• အခြေခံ/ယေဘုယျ: <b>${formatRatePct(input.overallWinRate)}</b> (${input.overallWins}/${input.overallDecisive})`
-  );
-  lines.push(
-    `• VIP အကြံပြုချက်: <b>${formatRatePct(input.vipWinRate)}</b> (${input.vipWins}/${input.vipDecisive})`
-  );
-  lines.push('');
-  lines.push(`🌐 ${escapeHtml(input.appUrl)}`);
+  lines.push(`🔗 <b>အခမဲ့ အပြည့်အစုံ ကြည့်ရှုရန်</b> (Website တွင် နှိပ်ကြည့်ပါ):`);
+  lines.push(`🌐 ${escapeHtml(siteUrl)}`);
 
   return lines.join('\n');
 }
@@ -214,6 +251,7 @@ export async function collectDailyDigestInput(now: Date = new Date()): Promise<D
     league: row.match.league,
     homeTeam: row.match.homeTeam,
     awayTeam: row.match.awayTeam,
+    kickoff: new Date(row.match.kickoff).toISOString(),
     tip: row.tip,
     tipType: row.tipType,
     confidence: row.confidence,
@@ -242,6 +280,10 @@ export async function collectDailyDigestInput(now: Date = new Date()): Promise<D
     dateLabel: cycleStart.toISOString().slice(0, 10),
     freePicks,
     combo,
+    comboMatchups: [0, 1, 2].map((slotIndex) => {
+      const leg = comboRaw.legs[slotIndex];
+      return leg ? { homeTeam: leg.homeTeam, awayTeam: leg.awayTeam } : null;
+    }),
     overallWinRate: overall.winRate,
     overallWins: overall.wins,
     overallDecisive: overall.wins + overall.losses + overall.pushes,

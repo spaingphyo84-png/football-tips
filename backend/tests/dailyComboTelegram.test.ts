@@ -352,6 +352,7 @@ describe('Telegram daily digest', () => {
           tipType: 'HOME_WIN',
           confidence: 88,
           code: '1',
+          kickoff: '2027-01-01T14:15:00.000Z',
         },
         {
           league: 'La Liga',
@@ -361,6 +362,7 @@ describe('Telegram daily digest', () => {
           tipType: 'DOUBLE_CHANCE',
           confidence: 90,
           code: 'X2',
+          kickoff: '2027-01-01T16:30:00.000Z',
         },
       ],
       combo: serializeDailyCombo(
@@ -416,6 +418,11 @@ describe('Telegram daily digest', () => {
         },
         false
       ),
+      comboMatchups: [
+        { homeTeam: 'ComboLegOneHome', awayTeam: 'ComboLegOneAway' },
+        { homeTeam: 'ComboLegTwoHome', awayTeam: 'ComboLegTwoAway' },
+        { homeTeam: 'ComboLegThreeSecret', awayTeam: 'ComboLegThreeSecretAway' },
+      ],
       overallWinRate: 0.75,
       overallWins: 75,
       overallDecisive: 100,
@@ -426,22 +433,130 @@ describe('Telegram daily digest', () => {
     };
   }
 
-  it('builds escaped Burmese digest with free picks, locked leg 3 teaser, win rates and link', () => {
+  it('builds teaser digest with matchups, confidence, combined odds and link without exposing picks', () => {
     const input = sampleDigestInput();
     const message = buildDailyDigestMessage(input);
     expect(message).toContain('အပိုင် ၃ ပွဲတွဲ မောင်း');
     expect(message).toContain('75.0%');
     expect(message).toContain('80.0%');
-    expect(message).toContain('FreeOne &amp; Sons');
+    expect(message).toContain('FreeOne &amp; Sons vs Away &lt;One&gt;');
     expect(message).not.toContain('Away <One>');
-    expect(message).toContain('ComboLegOneHome');
-    expect(message).toContain('ComboLegTwoHome');
-    expect(message).not.toContain('ComboLegThreeSecret');
-    expect(message).toContain('VIP');
+    expect(message).toContain('Premier League');
+    expect(message).toContain('ယုံကြည်မှု 88%');
+    expect(message).toContain('20:45 MMT');
+    expect(message).toContain('23:00 MMT');
+
+    expect(message).not.toContain('Home Win');
+    expect(message).not.toContain('Double Chance');
+    expect(message).not.toContain('X2');
+    expect(message).not.toContain('1.6');
+    expect(message).not.toContain('@ ');
+
+    expect(message).toContain('စုစုပေါင်း Odds:');
+    expect(message).toContain('2.42');
+    expect(message).toContain(
+      'ComboLegOneHome vs ComboLegOneAway — Leg 1 & 2: Free on Website'
+    );
+    expect(message).toContain(
+      'ComboLegTwoHome vs ComboLegTwoAway — Leg 1 & 2: Free on Website'
+    );
+    expect(message).toContain(
+      'ComboLegThreeSecret vs ComboLegThreeSecretAway — Leg 3: VIP Banker 🔒'
+    );
+    expect(message).toContain('အခမဲ့ အပြည့်အစုံ ကြည့်ရှုရန်');
     expect(message).toContain(TELEGRAM_APP_URL);
 
     const keyboard = buildDailyDigestKeyboard();
     expect(keyboard.inline_keyboard[0][0].url).toBe('https://football-tips-five.vercel.app');
+  });
+
+  it('never prints handicap or double chance free pick answers', () => {
+    const input = sampleDigestInput();
+    input.freePicks = [
+      {
+        league: 'Serie A',
+        homeTeam: 'Fiorentina',
+        awayTeam: 'Lazio',
+        tip: 'Lazio 0-50',
+        tipType: 'HANDICAP',
+        confidence: 78,
+        kickoff: '2027-01-01T18:30:00.000Z',
+      },
+      {
+        league: 'Premier League',
+        homeTeam: 'Arsenal',
+        awayTeam: 'Everton',
+        tip: 'Double Chance 1X',
+        tipType: 'DOUBLE_CHANCE',
+        code: '1X',
+        confidence: 82,
+        kickoff: '2027-01-01T12:00:00.000Z',
+      },
+    ];
+
+    const message = buildDailyDigestMessage(input);
+    expect(message).toContain('Fiorentina vs Lazio');
+    expect(message).toContain('Serie A');
+    expect(message).toContain('ယုံကြည်မှု 78%');
+    expect(message).toContain('01:00 MMT');
+    expect(message).toContain('18:30 MMT');
+    expect(message).toContain('82%');
+    expect(message).not.toContain('Lazio 0-50');
+    expect(message).not.toContain('0-50');
+    expect(message).not.toContain('Double Chance');
+    expect(message).not.toContain('1X');
+    expect(message).not.toContain('HANDICAP');
+  });
+
+  it('hides Live Track Record lines whenever win rate is below 60%', () => {
+    const bothLow = sampleDigestInput();
+    bothLow.overallWinRate = 0;
+    bothLow.overallWins = 0;
+    bothLow.overallDecisive = 3;
+    bothLow.vipWinRate = 0.333;
+    bothLow.vipWins = 1;
+    bothLow.vipDecisive = 3;
+    const lowMessage = buildDailyDigestMessage(bothLow);
+    expect(lowMessage).not.toContain('Live Track Record');
+    expect(lowMessage).not.toContain('0.0%');
+    expect(lowMessage).not.toContain('33.3%');
+    expect(lowMessage).not.toContain('(0/3)');
+
+    const overallHigh = sampleDigestInput();
+    overallHigh.overallWinRate = 0.75;
+    overallHigh.vipWinRate = 0.45;
+    overallHigh.vipWins = 9;
+    overallHigh.vipDecisive = 20;
+    const overallHighMsg = buildDailyDigestMessage(overallHigh);
+    expect(overallHighMsg).toContain('Live Track Record');
+    expect(overallHighMsg).toContain('75.0%');
+    expect(overallHighMsg).not.toContain('45.0%');
+
+    const vipHigh = sampleDigestInput();
+    vipHigh.overallWinRate = 0.333;
+    vipHigh.vipWinRate = 0.82;
+    const vipHighMsg = buildDailyDigestMessage(vipHigh);
+    expect(vipHighMsg).toContain('Live Track Record');
+    expect(vipHighMsg).toContain('82.0%');
+    expect(vipHighMsg).not.toContain('33.3%');
+
+    const exactly60 = sampleDigestInput();
+    exactly60.overallWinRate = 0.6;
+    exactly60.vipWinRate = 0.4;
+    const exactMsg = buildDailyDigestMessage(exactly60);
+    expect(exactMsg).toContain('60.0%');
+    expect(exactMsg).not.toContain('40.0%');
+  });
+
+  it('never leaks combo picks from serialized legs when comboMatchups is omitted', () => {
+    const input = sampleDigestInput();
+    delete input.comboMatchups;
+    const message = buildDailyDigestMessage(input);
+    expect(message).toContain('ComboLegOneHome vs ComboLegOneAway — Leg 1 & 2: Free on Website');
+    expect(message).toContain('ComboLegTwoHome vs ComboLegTwoAway — Leg 1 & 2: Free on Website');
+    expect(message).toContain('Leg 3: VIP Banker 🔒');
+    expect(message).not.toContain('ComboLegThreeSecret');
+    expect(message).not.toContain('DC 1X');
   });
 
   it('sends to TELEGRAM_CHANNEL_ID via Bot API and dedupes per football day', async () => {
