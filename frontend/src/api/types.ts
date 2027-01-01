@@ -8,7 +8,34 @@ export type TipType =
   | 'UNDER'
   | 'BTTS_YES'
   | 'BTTS_NO'
-  | 'ASIAN_HANDICAP';
+  | 'ASIAN_HANDICAP'
+  | 'DOUBLE_CHANCE';
+
+export interface DailyComboLeg {
+  index: number;
+  locked: boolean;
+  placeholder?: boolean;
+  predictionId: string | null;
+  isFree: boolean | null;
+  league: string | null;
+  homeTeam: string | null;
+  awayTeam: string | null;
+  kickoff: string | null;
+  market: 'DOUBLE_CHANCE' | '1X2' | null;
+  code: '1X' | 'X2' | '1' | '2' | null;
+  tipType: string | null;
+  decimalOdds: number | null;
+  probability: number | null;
+  pickLabel: string | null;
+}
+
+export interface DailyCombo {
+  footballDay: string;
+  available: boolean;
+  combinedOdds: number | null;
+  combinedProbability: number | null;
+  legs: DailyComboLeg[];
+}
 
 export type ResultStatus = 'PENDING' | 'WIN' | 'HALF_WIN' | 'LOSS' | 'HALF_LOSS' | 'PUSH' | 'VOID';
 export type PaymentStatus = 'PENDING' | 'APPROVED' | 'REJECTED';

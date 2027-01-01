@@ -24,6 +24,8 @@ services:
         sync: false
       - key: TELEGRAM_FREE_CHANNEL_ID
         sync: false
+      - key: TELEGRAM_CHANNEL_ID
+        sync: false
       - key: AI_PROVIDER
         value: groq
       - key: GROQ_API_KEY

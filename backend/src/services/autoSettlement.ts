@@ -73,6 +73,7 @@ interface CandidateMatch {
     goalGoalLine: number | null;
     goalModifierPct: number | null;
     goalTotalSide: string | null;
+    specialDoubleChance?: string | null;
     resultStatus: string;
   }[];
 }
@@ -498,6 +499,7 @@ export async function runResultCheck(now: Date = new Date()): Promise<ResultChec
           goalGoalLine: true,
           goalModifierPct: true,
           goalTotalSide: true,
+          specialDoubleChance: true,
           resultStatus: true,
         },
       },

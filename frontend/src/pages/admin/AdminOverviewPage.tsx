@@ -42,6 +42,16 @@ interface ClearPendingResponse {
 interface ResetOcrResponse {
   summary?: { resetPredictions: number; resetMatches: number; cycleStart: string; notes?: string };
 }
+interface Pre2027CleanupResponse {
+  summary?: {
+    cutoff?: string;
+    dryRun?: boolean;
+    matchedPredictions?: number;
+    deletedPredictions?: number;
+    deletedMatches?: number;
+    notes?: string;
+  };
+}
 interface SlateResponse {
   summary?: {
     fetched: number;
@@ -543,12 +553,40 @@ function DailyMaintenancePanel() {
     if (ok) resetOcrMutation.mutate();
   };
 
+  const purgePre2027Mutation = useMutation({
+    mutationFn: () =>
+      api.post<Pre2027CleanupResponse>('/api/predictions/cleanup-pre-2027', { dryRun: false }),
+    onSuccess: (data) => {
+      setError(null);
+      const deleted = data.summary?.deletedPredictions ?? 0;
+      if (deleted > 0) {
+        setMessage(
+          t('admin.maintenance.purgePre2027Done', {
+            predictions: deleted,
+            matches: data.summary?.deletedMatches ?? 0,
+          })
+        );
+      } else {
+        setMessage(t('admin.maintenance.purgePre2027None'));
+      }
+      invalidateAll();
+    },
+    onError: (err) =>
+      setError(t('admin.maintenance.purgePre2027Error', { message: (err as Error).message })),
+  });
+
+  const handlePurgePre2027 = () => {
+    const ok = window.confirm(t('admin.maintenance.purgePre2027Confirm'));
+    if (ok) purgePre2027Mutation.mutate();
+  };
+
   const pending =
     archiveMutation.isPending ||
     checkMutation.isPending ||
     slateMutation.isPending ||
     clearPendingMutation.isPending ||
-    resetOcrMutation.isPending;
+    resetOcrMutation.isPending ||
+    purgePre2027Mutation.isPending;
 
   return (
     <section className="card space-y-4 p-5">
@@ -615,6 +653,16 @@ function DailyMaintenancePanel() {
           {resetOcrMutation.isPending
             ? t('admin.maintenance.resettingOcr')
             : t('admin.maintenance.resetOcr')}
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost border border-rose-200 text-rose-700 dark:border-rose-800/60 dark:text-rose-300"
+          onClick={handlePurgePre2027}
+          disabled={pending}
+        >
+          {purgePre2027Mutation.isPending
+            ? t('admin.maintenance.purgingPre2027')
+            : t('admin.maintenance.purgePre2027')}
         </button>
       </div>
 

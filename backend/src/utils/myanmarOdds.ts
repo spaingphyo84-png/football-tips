@@ -159,6 +159,7 @@ export interface SettleablePrediction {
   goalGoalLine: number | null;
   goalModifierPct: number | null;
   goalTotalSide: string | null;
+  specialDoubleChance?: string | null;
 }
 
 /**
@@ -207,6 +208,18 @@ export function settlePrediction(
       return decision(homeScore > 0 && awayScore > 0);
     case 'BTTS_NO':
       return decision(homeScore === 0 || awayScore === 0);
+    case 'DOUBLE_CHANCE': {
+      const code = String(prediction.specialDoubleChance ?? '')
+        .toUpperCase()
+        .replace(/\s+/g, '');
+      if (code.includes('12') || code.includes('HOMEORAWAY')) {
+        return decision(homeScore !== awayScore);
+      }
+      const awaySide =
+        code.includes('X2') ||
+        (!code.includes('1X') && prediction.bodySelection === 'AWAY');
+      return decision(awaySide ? awayScore >= homeScore : homeScore >= awayScore);
+    }
     default:
       return { outcome: 'VOID', profitUnits: 0 };
   }

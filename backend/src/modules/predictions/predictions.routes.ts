@@ -37,8 +37,18 @@ import {
   promoteSkippedToFree,
   countActiveFootballDayMatches,
   SLATE_MIN_ACTIVE_MATCHES,
+  purgePre2027LegacySettlements,
+  VIP_MIN_WIN_PROBABILITY,
+  VIP_MIN_DC_PROBABILITY,
+  type VipSelectionEvaluation,
+  type VipPickSpec,
 } from '../../services/autoDailySlate';
 import { runResultCheck as syncResults } from '../../services/autoSettlement';
+import { buildDailyThreeFoldCombo, serializeDailyCombo } from '../../services/dailyCombo';
+import {
+  broadcastDailySlateDigest,
+  isTelegramDigestConfigured,
+} from '../../services/telegramBroadcast';
 import {
   computeMarketWinRates,
   extractConsensusOneXTwo,
@@ -111,6 +121,7 @@ const TIP_TYPES = [
   'BTTS_YES',
   'BTTS_NO',
   'ASIAN_HANDICAP',
+  'DOUBLE_CHANCE',
 ];
 
 /**
@@ -591,7 +602,7 @@ function preparePublishItem(raw: any, index: number): PreparedImportItem {
   const { fields, error } = normalizeOddsPayload(raw ?? {}, false);
   if (error) throw importError(`${label}: ${error}`);
 
-  const bodySelection = fields.bodySelection ?? (fields.bodyOddsRaw ? 'HOME' : null);
+  let bodySelection = fields.bodySelection ?? (fields.bodyOddsRaw ? 'HOME' : null);
   const goalTotalSide =
     fields.goalTotalSide ??
     (fields.goalTotalRaw ? (tipType === 'UNDER' ? 'UNDER' : 'OVER') : null);
@@ -610,7 +621,14 @@ function preparePublishItem(raw: any, index: number): PreparedImportItem {
     typeof raw?.bestSpecialMarketPick === 'string' && raw.bestSpecialMarketPick.trim()
       ? raw.bestSpecialMarketPick.trim()
       : null;
-  const specialDoubleChance = typeof raw?.specialDoubleChance === 'string' && raw.specialDoubleChance.trim() ? raw.specialDoubleChance.trim() : (typeof raw?.doubleChance === 'string' && raw.doubleChance.trim() ? raw.doubleChance.trim() : null);
+  let specialDoubleChance = typeof raw?.specialDoubleChance === 'string' && raw.specialDoubleChance.trim() ? raw.specialDoubleChance.trim() : (typeof raw?.doubleChance === 'string' && raw.doubleChance.trim() ? raw.doubleChance.trim() : null);
+  if (tipType === 'DOUBLE_CHANCE') {
+    if (!specialDoubleChance) specialDoubleChance = bodySelection === 'AWAY' ? 'X2' : '1X';
+    if (!bodySelection) {
+      const code = normalizeDoubleChanceCode(specialDoubleChance) ?? String(specialDoubleChance).toUpperCase();
+      bodySelection = code.includes('X2') && !code.includes('1X') ? 'AWAY' : 'HOME';
+    }
+  }
   const specialBtts = typeof raw?.specialBtts === 'string' && raw.specialBtts.trim() ? raw.specialBtts.trim() : (typeof raw?.btts === 'string' && raw.btts.trim() ? raw.btts.trim() : null);
   const specialHtFt = typeof raw?.specialHtFt === 'string' && raw.specialHtFt.trim() ? raw.specialHtFt.trim() : (typeof raw?.htFt === 'string' && raw.htFt.trim() ? raw.htFt.trim() : null);
   const consensusOneXTwo = extractConsensusOneXTwo(raw?.marketConsensus);
@@ -1136,7 +1154,10 @@ predictionsRouter.get('/cron-sync', async (_req, res) => {
     try {
       await Promise.race([
         (async () => {
-          await runAutoSlateAndPublish();
+          const slate = await runAutoSlateAndPublish();
+          if (slate.count > 0) {
+            await broadcastDailySlateDigest({ now: new Date() }).catch(() => undefined);
+          }
           await syncResults();
         })(),
         new Promise<never>((_, reject) => {
@@ -1168,7 +1189,10 @@ predictionsRouter.get('/cron-sync', async (_req, res) => {
 
   void (async () => {
     try {
-      await runAutoSlateAndPublish();
+      const slate = await runAutoSlateAndPublish();
+      if (slate.count > 0) {
+        await broadcastDailySlateDigest({ now: new Date() }).catch(() => undefined);
+      }
       await syncResults();
     } catch (err) {
       console.warn('[cron-sync] background task failed:', (err as Error).message);
@@ -1278,6 +1302,8 @@ predictionsRouter.get('/', optionalAuth, async (req, res) => {
     void triggerAutoTopUpIfNeeded(now);
   }
 
+  const comboRaw = await buildDailyThreeFoldCombo(now).catch(() => null);
+
   res.json({
     canViewFull,
     bettingDay: bettingCycleLabel(now),
@@ -1286,6 +1312,16 @@ predictionsRouter.get('/', optionalAuth, async (req, res) => {
     cycleEnd: footballDayEnd(now).toISOString(),
     vipTeaser: { vipCount: finalVipCount, superBankerCount: finalSuperBankerCount, maxVipConfidence: finalMaxVipConfidence },
     predictions: finalSerialized,
+    combo: comboRaw ? serializeDailyCombo(comboRaw, canViewFull) : null,
+  });
+});
+
+predictionsRouter.get('/daily-combo', optionalAuth, async (req, res) => {
+  const canViewFull = isVipActive(req.user);
+  const comboRaw = await buildDailyThreeFoldCombo(new Date()).catch(() => null);
+  res.json({
+    canViewFull,
+    combo: comboRaw ? serializeDailyCombo(comboRaw, canViewFull) : null,
   });
 });
 
@@ -1754,6 +1790,7 @@ async function publishSlateItem(
   state: {
     createdIds: string[];
     vipEligibleById: Map<string, boolean>;
+    vipSelectionById?: Map<string, VipSelectionEvaluation>;
     skipped: { count: number };
   }
 ): Promise<void> {
@@ -1765,6 +1802,9 @@ async function publishSlateItem(
       ids.push(prediction.id);
       state.createdIds.push(prediction.id);
       state.vipEligibleById.set(prediction.id, entry.vipEligible ?? true);
+      if (item.vipSelection) {
+        state.vipSelectionById?.set(prediction.id, item.vipSelection);
+      }
     }
   }
 
@@ -1785,7 +1825,11 @@ async function publishSlateItem(
  * Today's free picks are never empty.
  */
 export async function finalizeAutoTiers(
-  state: { createdIds: string[]; vipEligibleById: Map<string, boolean> }
+  state: {
+    createdIds: string[];
+    vipEligibleById: Map<string, boolean>;
+    vipSelectionById?: Map<string, VipSelectionEvaluation>;
+  }
 ): Promise<{ published: any[]; vip: number; free: number }> {
   if (!state.createdIds.length) return { published: [], vip: 0, free: 0 };
 
@@ -1810,6 +1854,87 @@ export async function finalizeAutoTiers(
     include: { match: true },
     orderBy: [{ confidence: 'desc' }, { publishedAt: 'asc' }, { id: 'asc' }],
   });
+
+  if (state.vipSelectionById) {
+    const selectionMap = state.vipSelectionById;
+    const eps = 1e-9;
+    const candidates: Array<{ row: any; score: number; pick: VipPickSpec | null }> = [];
+
+    for (const row of rows) {
+      const sel = selectionMap.get(row.id);
+      if (sel) {
+        if (sel.qualified && sel.pick) {
+          candidates.push({ row, score: sel.score, pick: sel.pick });
+        }
+        continue;
+      }
+
+      if (row.isFree) continue;
+      const resolved = resolveInternationalOdds(row);
+      const p = resolved.impliedProbabilities;
+      const winProb = Math.max(p.home, p.away);
+      const dcProb = Math.max(p.home + p.draw, p.draw + p.away);
+      const strictPass =
+        winProb + eps >= VIP_MIN_WIN_PROBABILITY || dcProb + eps >= VIP_MIN_DC_PROBABILITY;
+      if (strictPass) {
+        candidates.push({ row, score: Math.max(winProb, dcProb) * 100, pick: null });
+      }
+    }
+
+    candidates.sort((a, b) => b.score - a.score || b.row.confidence - a.row.confidence);
+    const selected = new Map<string, VipPickSpec | null>();
+    for (const candidate of candidates.slice(0, 3)) {
+      selected.set(candidate.row.id, candidate.pick);
+    }
+
+    for (const row of rows) {
+      const isFree = !selected.has(row.id);
+      const pick = selected.get(row.id) ?? null;
+      const confidence = shapeConfidenceForTier(
+        pick ? pick.confidence : row.confidence,
+        isFree ? 'FREE' : 'VIP'
+      );
+      const data: Record<string, unknown> = { isFree, confidence };
+
+      if (!isFree && pick) {
+        data.tipType = pick.tipType;
+        data.tip = pick.tip;
+        data.recommendedPick = pick.recommendedPick;
+        data.predictedScore = pick.predictedScore;
+        data.bodySelection = pick.bodySelection;
+        data.specialDoubleChance = pick.dcCode;
+        data.bestSpecialMarketType = 'DOUBLE_CHANCE';
+        data.bestSpecialMarketPick = pick.dcCode === 'X2' ? 'X2 Double Chance' : '1X Double Chance';
+        data.bodyOddsRaw = null;
+        data.bodyGoalLine = null;
+        data.bodyModifierPct = null;
+        data.goalTotalRaw = null;
+        data.goalGoalLine = null;
+        data.goalModifierPct = null;
+        data.goalTotalSide = null;
+      }
+
+      const needsUpdate = Object.keys(data).some(
+        (key) => (row as unknown as Record<string, unknown>)[key] !== data[key]
+      );
+
+      if (needsUpdate) {
+        await prisma.prediction.update({
+          where: { id: row.id },
+          data,
+        });
+        Object.assign(row, data);
+      }
+    }
+
+    const created = new Set(state.createdIds);
+    const published = rows.filter((row) => created.has(row.id));
+    return {
+      published,
+      vip: rows.filter((row) => !row.isFree).length,
+      free: rows.filter((row) => row.isFree).length,
+    };
+  }
 
   const tonightCutoff = now.getTime() + TONIGHT_VIP_WINDOW_MS;
   const maxVip = rows.length >= 5 ? 3 : rows.length >= 2 ? 2 : 0;
@@ -1869,6 +1994,7 @@ export async function runAutoSlateAndPublish(): Promise<AutoSyncResult> {
   const state = {
     createdIds: [] as string[],
     vipEligibleById: new Map<string, boolean>(),
+    vipSelectionById: new Map<string, VipSelectionEvaluation>(),
     skipped: { count: 0 },
   };
   const errors: string[] = [];
@@ -1971,6 +2097,31 @@ predictionsRouter.post('/reset-legacy-ocr', authenticate, requireRole('ADMIN'), 
   }
 });
 
+predictionsRouter.post('/cleanup-pre-2027', authenticate, requireRole('ADMIN'), async (req, res) => {
+  try {
+    const dryRun = req.query.dryRun === 'true' || req.body?.dryRun === true;
+    const summary = await purgePre2027LegacySettlements({ dryRun });
+    res.json({ summary });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+predictionsRouter.post(
+  '/broadcast-telegram',
+  authenticate,
+  requireRole('ADMIN'),
+  async (req, res) => {
+    try {
+      const force = req.body?.force !== false;
+      const result = await broadcastDailySlateDigest({ now: new Date(), force });
+      res.json({ ...result, configured: isTelegramDigestConfigured() });
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  }
+);
+
 // ---- Admin: 555Mix past-results screenshot settlement ----
 
 predictionsRouter.post(
@@ -2058,6 +2209,16 @@ predictionsRouter.post(
       return;
     }
 
+    if (req.body.tipType === 'DOUBLE_CHANCE') {
+      if (!marketFields.specialDoubleChance) {
+        marketFields.specialDoubleChance = fields.bodySelection === 'AWAY' ? 'X2' : '1X';
+      }
+      if (!fields.bodySelection) {
+        const code = String(marketFields.specialDoubleChance).toUpperCase();
+        fields.bodySelection = code.includes('X2') && !code.includes('1X') ? 'AWAY' : 'HOME';
+      }
+    }
+
     let matchConnect: any;
     if (req.body.matchId) {
       const match = await prisma.match.findUnique({ where: { id: req.body.matchId } });
@@ -2139,6 +2300,16 @@ predictionsRouter.patch(
     if (marketError) {
       res.status(400).json({ error: marketError });
       return;
+    }
+
+    if (req.body.tipType === 'DOUBLE_CHANCE') {
+      if (!marketFields.specialDoubleChance) {
+        marketFields.specialDoubleChance = fields.bodySelection === 'AWAY' ? 'X2' : '1X';
+      }
+      if (!fields.bodySelection) {
+        const code = String(marketFields.specialDoubleChance).toUpperCase();
+        fields.bodySelection = code.includes('X2') && !code.includes('1X') ? 'AWAY' : 'HOME';
+      }
     }
 
     const effectiveTipType = req.body.tipType ?? existing.tipType;

@@ -9,7 +9,10 @@ import { predictionsRouter } from './modules/predictions/predictions.routes';
 import { usersRouter } from './modules/users/users.routes';
 import { settingsRouter } from './modules/settings/settings.routes';
 import { adminRouter } from './modules/admin/admin.routes';
-import { ensurePredictionInternationalColumns } from './services/schemaEnsure';
+import {
+  ensurePredictionInternationalColumns,
+  runPre2027LegacyCleanupOnce,
+} from './services/schemaEnsure';
 
 export function createApp() {
   const app = express();
@@ -25,7 +28,13 @@ export function createApp() {
   app.use(
     ['/api/predictions', '/api/matches', '/api/admin'],
     (_req, _res, next) => {
-      ensurePredictionInternationalColumns().then(() => next(), () => next());
+      ensurePredictionInternationalColumns().then(
+        () => {
+          next();
+          void runPre2027LegacyCleanupOnce();
+        },
+        () => next()
+      );
     }
   );
 

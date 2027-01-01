@@ -1,5 +1,5 @@
 import { env } from '../config/env';
-import { fetchFinishedFixturesDetailed } from './autoSettlement';
+import { fetchFinishedFixturesDetailed, type FinishedFixture } from './autoSettlement';
 import { canonicalFixtureKey, teamNameSimilarity } from '../utils/teamMatch';
 
 const FORM_CACHE_TTL_MS = 30 * 60 * 1000;
@@ -181,6 +181,98 @@ async function fetchEspnStandingsForTeams(homeTeam: string, awayTeam: string): P
 
 function mergeStanding(target: TeamFormSummary | undefined, standing?: string) {
   if (target && standing) target.leagueStanding = standing;
+}
+
+const FINISHED_FIXTURES_CACHE_TTL_MS = 5 * 60 * 1000;
+let finishedFixturesCache: { at: number; promise: Promise<FinishedFixture[]> } | null = null;
+
+function getSharedFinishedFixtures(now: Date, lookbackDays: number): Promise<FinishedFixture[]> {
+  if (
+    finishedFixturesCache &&
+    Date.now() - finishedFixturesCache.at < FINISHED_FIXTURES_CACHE_TTL_MS
+  ) {
+    return finishedFixturesCache.promise;
+  }
+  const promise = fetchFinishedFixturesDetailed(now, lookbackDays)
+    .then((result) => result.fixtures)
+    .catch((err) => {
+      finishedFixturesCache = null;
+      throw err;
+    });
+  finishedFixturesCache = { at: Date.now(), promise };
+  return promise;
+}
+
+export async function getBulkMatchFormContext(
+  pairs: Array<{ homeTeam: string; awayTeam: string }>,
+  now: Date = new Date()
+): Promise<Map<string, MatchFormContext | null>> {
+  const output = new Map<string, MatchFormContext | null>();
+  const pending: Array<{ key: string; homeTeam: string; awayTeam: string }> = [];
+  const seen = new Set<string>();
+
+  for (const pair of pairs) {
+    const key = canonicalFixtureKey(pair.homeTeam, pair.awayTeam) || `${pair.homeTeam}|${pair.awayTeam}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const cached = formCache.get(key);
+    if (cached && Date.now() - cached.at < cached.ttl) {
+      output.set(key, cached.value);
+    } else {
+      pending.push({ key, homeTeam: pair.homeTeam, awayTeam: pair.awayTeam });
+    }
+  }
+
+  if (!pending.length) return output;
+
+  let fixtures: FinishedFixture[] = [];
+  try {
+    const lookbackDays = Math.max(30, env.football.finishedLookbackDays);
+    fixtures = await getSharedFinishedFixtures(now, lookbackDays);
+  } catch {
+    for (const item of pending) output.set(item.key, null);
+    return output;
+  }
+
+  for (const item of pending) {
+    let home = empty(item.homeTeam);
+    let away = empty(item.awayTeam);
+    const homeRows: { date: number; gf: number; ga: number }[] = [];
+    const awayRows: { date: number; gf: number; ga: number }[] = [];
+
+    for (const f of fixtures) {
+      const hs = teamNameSimilarity(item.homeTeam, f.homeTeam);
+      const hs2 = teamNameSimilarity(item.homeTeam, f.awayTeam);
+      const as = teamNameSimilarity(item.awayTeam, f.awayTeam);
+      const as2 = teamNameSimilarity(item.awayTeam, f.homeTeam);
+      const t = f.kickoff.getTime();
+
+      if (hs >= 0.72) homeRows.push({ date: t, gf: f.homeScore, ga: f.awayScore });
+      else if (hs2 >= 0.72) homeRows.push({ date: t, gf: f.awayScore, ga: f.homeScore });
+
+      if (as >= 0.72) awayRows.push({ date: t, gf: f.awayScore, ga: f.homeScore });
+      else if (as2 >= 0.72) awayRows.push({ date: t, gf: f.homeScore, ga: f.awayScore });
+    }
+
+    const pick5 = (rows: { date: number; gf: number; ga: number }[]) =>
+      rows.sort((a, b) => b.date - a.date).slice(0, 5).map(({ gf, ga }) => ({ gf, ga }));
+
+    home = toSummary(item.homeTeam, pick5(homeRows));
+    away = toSummary(item.awayTeam, pick5(awayRows));
+
+    const value: MatchFormContext | null =
+      home.played === 0 && away.played === 0
+        ? null
+        : { home, away, source: 'ESPN/football-data bulk' };
+    formCache.set(item.key, {
+      at: Date.now(),
+      ttl: value ? FORM_CACHE_TTL_MS : NEGATIVE_CACHE_TTL_MS,
+      value,
+    });
+    output.set(item.key, value);
+  }
+
+  return output;
 }
 
 /**

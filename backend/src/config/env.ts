@@ -60,6 +60,7 @@ export const env = {
   },
   telegram: {
     botToken: process.env.TELEGRAM_BOT_TOKEN ?? '',
+    channelId: process.env.TELEGRAM_CHANNEL_ID ?? '',
     adminChatId: process.env.TELEGRAM_ADMIN_CHAT_ID ?? '',
     freeChannelId: process.env.TELEGRAM_FREE_CHANNEL_ID ?? '',
   },

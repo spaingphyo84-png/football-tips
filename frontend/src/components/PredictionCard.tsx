@@ -7,6 +7,7 @@ import { KickoffStatusPill } from './KickoffStatusPill';
 import { LockIcon } from './icons';
 
 function pickSide(prediction: Prediction | PredictionTeaser): 'HOME' | 'AWAY' | 'OVER' | 'UNDER' | 'DRAW' | null {
+  if (prediction.tipType === 'DOUBLE_CHANCE') return null;
   if (prediction.tipType === 'OVER' || prediction.goalTotalSide === 'OVER') return 'OVER';
   if (prediction.tipType === 'UNDER' || prediction.goalTotalSide === 'UNDER') return 'UNDER';
   if (prediction.tipType === 'DRAW') return 'DRAW';

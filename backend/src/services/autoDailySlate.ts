@@ -11,7 +11,12 @@ import {
 import { canonicalFixtureKey, normalizeTeamName, teamNameSimilarity } from '../utils/teamMatch';
 import { normalizeMyanmarOddsRaw } from '../utils/myanmarOdds';
 import { footballDayStart, footballDayEnd, bettingCycleLabel } from '../utils/bettingDay';
-import { getMatchFormContext, type TeamFormSummary } from './teamForm';
+import {
+  getMatchFormContext,
+  getBulkMatchFormContext,
+  type MatchFormContext,
+  type TeamFormSummary,
+} from './teamForm';
 
 /**
  * 100% automated daily slate engine.
@@ -729,6 +734,323 @@ export async function resetLegacyOcrStats(now: Date = new Date()): Promise<Reset
   };
 }
 
+export const PRE_2027_CUTOFF_ISO = '2027-01-01T00:00:00.000Z';
+export const PRE_2027_CUTOFF = new Date(PRE_2027_CUTOFF_ISO);
+
+export interface Pre2027CleanupSummary {
+  cutoff: string;
+  dryRun: boolean;
+  matchedPredictions: number;
+  deletedPredictions: number;
+  deletedMatches: number;
+  notes: string;
+}
+
+export async function purgePre2027LegacySettlements(
+  options: { dryRun?: boolean; includePending?: boolean } = {}
+): Promise<Pre2027CleanupSummary> {
+  const dryRun = options.dryRun === true;
+  const where: any = {
+    match: { kickoff: { lt: PRE_2027_CUTOFF } },
+    ...(options.includePending ? {} : { resultStatus: { not: 'PENDING' } }),
+  };
+
+  const legacyRows = await prisma.prediction.findMany({
+    where,
+    select: { id: true, matchId: true },
+  });
+  const predictionIds = legacyRows.map((row) => row.id);
+  const matchIds = [...new Set(legacyRows.map((row) => row.matchId))];
+
+  if (dryRun || !predictionIds.length) {
+    return {
+      cutoff: PRE_2027_CUTOFF_ISO,
+      dryRun,
+      matchedPredictions: predictionIds.length,
+      deletedPredictions: 0,
+      deletedMatches: 0,
+      notes: dryRun
+        ? `${predictionIds.length} pre-2027 legacy settled prediction(s) eligible for purge (before ${PRE_2027_CUTOFF_ISO}).`
+        : 'No pre-2027 legacy settled predictions to purge.',
+    };
+  }
+
+  const [deletedPredictions, deletedMatches] = await prisma.$transaction([
+    prisma.prediction.deleteMany({ where: { id: { in: predictionIds } } }),
+    prisma.match.deleteMany({
+      where: { id: { in: matchIds }, predictions: { none: {} } },
+    }),
+  ]);
+
+  return {
+    cutoff: PRE_2027_CUTOFF_ISO,
+    dryRun: false,
+    matchedPredictions: legacyRows.length,
+    deletedPredictions: deletedPredictions.count,
+    deletedMatches: deletedMatches.count,
+    notes:
+      `Purged ${deletedPredictions.count} pre-2027 legacy settled prediction(s) across ` +
+      `${deletedMatches.count} match(es) before ${PRE_2027_CUTOFF_ISO}.`,
+  };
+}
+
+export const VIP_MIN_WIN_PROBABILITY = 0.62;
+export const VIP_MIN_DC_PROBABILITY = 0.82;
+export const VIP_FALLBACK_WIN_PROBABILITY = 0.68;
+export const VIP_FALLBACK_DC_PROBABILITY = 0.88;
+
+const VIP_EPS = 1e-9;
+
+export interface VipPickSpec {
+  tipType: 'DOUBLE_CHANCE' | 'HOME_WIN' | 'AWAY_WIN';
+  tip: string;
+  recommendedPick: string;
+  dcCode: '1X' | 'X2' | null;
+  bodySelection: 'HOME' | 'AWAY' | null;
+  decimalOdds: number | null;
+  confidence: number;
+  predictedScore: string;
+}
+
+export interface VipSelectionEvaluation {
+  qualified: boolean;
+  market: 'DOUBLE_CHANCE' | '1X2' | null;
+  probability: number;
+  winProbability: number;
+  dcProbability: number;
+  dcCode: '1X' | 'X2' | null;
+  side: 'HOME' | 'AWAY' | null;
+  decimalOdds: number | null;
+  formAligned: boolean;
+  formKnown: boolean;
+  score: number;
+  reason: string;
+  pick: VipPickSpec | null;
+}
+
+function roundOdds(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function bookmakerSnapshot(consensus: MarketConsensus | null): {
+  probs: { home: number; draw: number; away: number };
+  odds: { home: number; draw: number; away: number };
+} | null {
+  if (!consensus) return null;
+  const oh = Number(consensus.odds?.home);
+  const od = Number(consensus.odds?.draw);
+  const oa = Number(consensus.odds?.away);
+  if ([oh, od, oa].every((v) => Number.isFinite(v) && v > 1)) {
+    const rh = 1 / oh;
+    const rd = 1 / od;
+    const ra = 1 / oa;
+    const total = rh + rd + ra;
+    return {
+      probs: { home: rh / total, draw: rd / total, away: ra / total },
+      odds: { home: roundOdds(oh), draw: roundOdds(od), away: roundOdds(oa) },
+    };
+  }
+
+  const imp = consensus.implied;
+  const sum = imp ? imp.home + imp.draw + imp.away : 0;
+  if (imp && sum > 0) {
+    const probs = { home: imp.home / sum, draw: imp.draw / sum, away: imp.away / sum };
+    return {
+      probs,
+      odds: {
+        home: roundOdds(Math.max(1.05, probs.home > 0 ? 1 / probs.home : 1.05)),
+        draw: roundOdds(Math.max(1.05, probs.draw > 0 ? 1 / probs.draw : 1.05)),
+        away: roundOdds(Math.max(1.05, probs.away > 0 ? 1 / probs.away : 1.05)),
+      },
+    };
+  }
+  return null;
+}
+
+function teamFormStats(summary: TeamFormSummary | undefined): { ppg: number; nonLossRate: number } | null {
+  if (!summary) return null;
+  let played = Number(summary.played ?? 0);
+  let wins = Number(summary.wins ?? 0);
+  let draws = Number(summary.draws ?? 0);
+  const results = Array.isArray(summary.lastResults) ? summary.lastResults : [];
+  if (results.length && wins + draws !== played && results.length <= played) {
+    wins = results.filter((r) => r === 'W').length;
+    draws = results.filter((r) => r === 'D').length;
+  }
+  if (!played) played = results.length;
+  if (!Number.isFinite(played) || played < 3) return null;
+  return { ppg: (wins * 3 + draws) / played, nonLossRate: (wins + draws) / played };
+}
+
+export function hasVipFormAlignment(
+  form: MatchFormContext | null | undefined,
+  market: 'DOUBLE_CHANCE' | '1X2',
+  side: 'HOME' | 'AWAY'
+): { known: boolean; aligned: boolean } {
+  const home = teamFormStats(form?.home);
+  const away = teamFormStats(form?.away);
+  if (!home || !away) return { known: false, aligned: false };
+
+  const self = side === 'HOME' ? home : away;
+  const opp = side === 'HOME' ? away : home;
+  if (market === 'DOUBLE_CHANCE') {
+    return {
+      known: true,
+      aligned: self.nonLossRate >= 0.6 - VIP_EPS && self.ppg >= opp.ppg - 0.35 - VIP_EPS,
+    };
+  }
+  return {
+    known: true,
+    aligned: self.nonLossRate >= 0.6 - VIP_EPS && self.ppg >= opp.ppg + 0.5 - VIP_EPS,
+  };
+}
+
+export function evaluateVipSelection(
+  consensus: MarketConsensus | null,
+  homeTeam = '',
+  awayTeam = ''
+): VipSelectionEvaluation {
+  const snapshot = bookmakerSnapshot(consensus);
+  if (!snapshot) {
+    return {
+      qualified: false,
+      market: null,
+      probability: 0,
+      winProbability: 0,
+      dcProbability: 0,
+      dcCode: null,
+      side: null,
+      decimalOdds: null,
+      formAligned: false,
+      formKnown: false,
+      score: 0,
+      reason: 'no_bookmaker_odds',
+      pick: null,
+    };
+  }
+
+  const { probs, odds } = snapshot;
+  const winSide: 'HOME' | 'AWAY' = probs.home >= probs.away ? 'HOME' : 'AWAY';
+  const winProb = Math.max(probs.home, probs.away);
+  const winOdds = winSide === 'HOME' ? odds.home : odds.away;
+  const dc1X = probs.home + probs.draw;
+  const dcX2 = probs.draw + probs.away;
+  const dcCode: '1X' | 'X2' = dc1X >= dcX2 ? '1X' : 'X2';
+  const dcSide: 'HOME' | 'AWAY' = dcCode === '1X' ? 'HOME' : 'AWAY';
+  const dcProb = Math.max(dc1X, dcX2);
+  const dcOdds = roundOdds(Math.max(1.05, 1 / Math.max(0.01, dcProb)));
+  const form = consensus?.form ?? null;
+  const formKnownProbe = hasVipFormAlignment(form, 'DOUBLE_CHANCE', dcSide);
+  const formKnown = formKnownProbe.known || hasVipFormAlignment(form, '1X2', winSide).known;
+
+  const options = [
+    {
+      market: 'DOUBLE_CHANCE' as const,
+      dcCode,
+      side: dcSide,
+      probability: dcProb,
+      decimalOdds: dcOdds,
+      strictPass: dcProb + VIP_EPS >= VIP_MIN_DC_PROBABILITY,
+      fallbackPass: dcProb + VIP_EPS >= VIP_FALLBACK_DC_PROBABILITY,
+    },
+    {
+      market: '1X2' as const,
+      dcCode: null,
+      side: winSide,
+      probability: winProb,
+      decimalOdds: winOdds,
+      strictPass: winProb + VIP_EPS >= VIP_MIN_WIN_PROBABILITY,
+      fallbackPass: winProb + VIP_EPS >= VIP_FALLBACK_WIN_PROBABILITY,
+    },
+  ];
+
+  const evaluated = options.map((opt) => {
+    const fa = hasVipFormAlignment(form, opt.market, opt.side);
+    const qualified = fa.known
+      ? opt.strictPass && fa.aligned
+      : opt.fallbackPass;
+    const score =
+      opt.probability * 100 +
+      (fa.aligned ? 12 : 0) +
+      (opt.market === 'DOUBLE_CHANCE' ? 2 : 0) +
+      (opt.strictPass ? 4 : 0);
+    return { ...opt, formAligned: fa.aligned, qualified, score };
+  });
+
+  const chosen = [...evaluated].sort((a, b) => {
+    if (a.qualified !== b.qualified) return a.qualified ? -1 : 1;
+    return b.score - a.score;
+  })[0];
+
+  if (!chosen || !chosen.qualified) {
+    const bestMetric = options[0].probability >= options[1].probability ? 'DC' : 'WIN';
+    return {
+      qualified: false,
+      market: bestMetric === 'DC' ? 'DOUBLE_CHANCE' : '1X2',
+      probability: Math.max(dcProb, winProb),
+      winProbability: winProb,
+      dcProbability: dcProb,
+      dcCode,
+      side: bestMetric === 'DC' ? dcSide : winSide,
+      decimalOdds: bestMetric === 'DC' ? dcOdds : winOdds,
+      formAligned: chosen?.formAligned ?? false,
+      formKnown,
+      score: chosen ? chosen.probability * 100 + (chosen.formAligned ? 12 : 0) : 0,
+      reason: formKnown ? 'probability_or_form_below_vip_threshold' : 'probability_below_vip_threshold',
+      pick: null,
+    };
+  }
+
+  const teamName = chosen.side === 'HOME' ? homeTeam || 'Home Team' : awayTeam || 'Away Team';
+  const confidence = Math.min(92, Math.max(86, Math.round(chosen.probability * 100)));
+  let pick: VipPickSpec;
+  if (chosen.market === 'DOUBLE_CHANCE') {
+    const isHomeDc = chosen.dcCode === '1X';
+    pick = {
+      tipType: 'DOUBLE_CHANCE',
+      tip: `Double Chance: ${chosen.dcCode}`,
+      recommendedPick: isHomeDc
+        ? '1X (အိမ်ကွင်း သို့မဟုတ် သရေ) ရွေးပါ'
+        : 'X2 (သရေ သို့မဟုတ် အဝေးကွင်း) ရွေးပါ',
+      dcCode: chosen.dcCode,
+      bodySelection: chosen.side,
+      decimalOdds: chosen.decimalOdds,
+      confidence,
+      predictedScore: isHomeDc ? (probs.home > probs.away ? '2 - 1' : '1 - 1') : (probs.away > probs.home ? '1 - 2' : '1 - 1'),
+    };
+  } else {
+    const isHome = chosen.side === 'HOME';
+    pick = {
+      tipType: isHome ? 'HOME_WIN' : 'AWAY_WIN',
+      tip: `${teamName} Win`,
+      recommendedPick: isHome ? 'အိမ်ကွင်း အောင်ပွဲ (1) ရွေးပါ' : 'အဝေးကွင်း အောင်ပွဲ (2) ရွေးပါ',
+      dcCode: isHome ? '1X' : 'X2',
+      bodySelection: chosen.side,
+      decimalOdds: chosen.decimalOdds,
+      confidence,
+      predictedScore: isHome ? '2 - 1' : '1 - 2',
+    };
+  }
+
+  return {
+    qualified: true,
+    market: chosen.market,
+    probability: chosen.probability,
+    winProbability: winProb,
+    dcProbability: dcProb,
+    dcCode: chosen.dcCode,
+    side: chosen.side,
+    decimalOdds: chosen.decimalOdds,
+    formAligned: chosen.formAligned,
+    formKnown,
+    score: chosen.score,
+    reason: chosen.formAligned
+      ? 'high_probability_with_form_alignment'
+      : 'very_high_probability_form_unavailable',
+    pick,
+  };
+}
+
 export interface PreparedSlateItem {
   league: string;
   homeTeam: string;
@@ -745,6 +1067,8 @@ export interface PreparedSlateItem {
   status?: string;
   /** Internal: mark top headline fixtures for Groq analysis. */
   useGroq?: boolean;
+  vipSelection?: VipSelectionEvaluation | null;
+  vipSelected?: boolean;
 }
 
 export interface AutoSlateOutput {
@@ -892,6 +1216,42 @@ export async function runAutoSlate(
       .map((x) => x.idx);
     const groqSet = new Set(rankedForGroq);
 
+    if (env.nodeEnv !== 'test') {
+      const formCandidates = [...incoming]
+        .filter((fixture) => fixture.consensus && !fixture.consensus.form)
+        .sort((a, b) => {
+          const sa = a.consensus?.implied;
+          const sb = b.consensus?.implied;
+          const va = sa ? Math.max(sa.home + sa.draw, sa.draw + sa.away) : 0;
+          const vb = sb ? Math.max(sb.home + sb.draw, sb.draw + sb.away) : 0;
+          return vb - va;
+        })
+        .slice(0, 24);
+      if (formCandidates.length) {
+        const bulk = await Promise.race([
+          getBulkMatchFormContext(
+            formCandidates.map((fixture) => ({
+              homeTeam: fixture.homeTeam,
+              awayTeam: fixture.awayTeam,
+            })),
+            now
+          ),
+          sleep(12_000).then(() => new Map<string, MatchFormContext | null>()),
+        ]).catch(() => null);
+        if (bulk) {
+          for (const fixture of formCandidates) {
+            const key =
+              canonicalFixtureKey(fixture.homeTeam, fixture.awayTeam) ||
+              `${fixture.homeTeam}|${fixture.awayTeam}`;
+            const form = bulk.get(key) ?? null;
+            if (form && fixture.consensus) {
+              fixture.consensus = { ...fixture.consensus, form };
+            }
+          }
+        }
+      }
+    }
+
     for (let index = 0; index < incoming.length; index += batchSize) {
       const batch = incoming.slice(index, index + batchSize);
       await Promise.all(
@@ -930,6 +1290,8 @@ export async function runAutoSlate(
               published: true,
               status: 'PUBLISHED',
               useGroq: groqSet.has(absoluteIndex),
+              vipSelection: evaluateVipSelection(consensus, fixture.homeTeam, fixture.awayTeam),
+              vipSelected: false,
             };
             items.push(item);
             analysed.push(fixture);
@@ -947,14 +1309,29 @@ export async function runAutoSlate(
 
     items.sort((a, b) => new Date(a.kickoff).getTime() - new Date(b.kickoff).getTime());
 
+    const vipRanked = [...items].sort((a, b) => {
+      const sa = a.vipSelection?.score ?? 0;
+      const sb = b.vipSelection?.score ?? 0;
+      if (sa !== sb) return sb - sa;
+      return new Date(a.kickoff).getTime() - new Date(b.kickoff).getTime();
+    });
+    const selectedVipItems = new Set<PreparedSlateItem>();
+    for (const item of vipRanked) {
+      if (!item.vipSelection?.qualified || selectedVipItems.size >= 3) continue;
+      selectedVipItems.add(item);
+    }
+    for (const item of items) {
+      item.vipSelected = selectedVipItems.has(item);
+    }
+
     const summary: AutoSlateSummary = {
       fetched: fetched.fixtures.length,
       alreadyPublished: fetched.fixtures.length - incoming.length,
       analysed: analysed.length,
       published: 0,
       skipped: failedMatches.length,
-      vip: 0,
-      free: 0,
+      vip: selectedVipItems.size,
+      free: Math.max(0, items.length - selectedVipItems.size),
       notes: fetched.notes,
       fetchedCount: fetched.fetchedCount,
       filteredCount: fetched.filteredCount,

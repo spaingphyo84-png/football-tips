@@ -2,7 +2,8 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, loadApiCache } from '../api/client';
-import type { Prediction, StatsResult } from '../api/types';
+import type { DailyCombo, Prediction, StatsResult } from '../api/types';
+import { DailyComboBanner } from '../components/DailyComboBanner';
 import { LeagueFilterBar } from '../components/LeagueFilterBar';
 import { PredictionCard } from '../components/PredictionCard';
 import { ConnectivityNotice, ErrorState, Spinner } from '../components/Spinner';
@@ -25,6 +26,7 @@ interface PredictionsResponse {
   cycleEnd?: string;
   vipTeaser?: { vipCount: number; superBankerCount: number; maxVipConfidence: number };
   predictions: Prediction[];
+  combo?: DailyCombo | null;
 }
 
 export function HomePage() {
@@ -117,6 +119,8 @@ export function HomePage() {
           </div>
         </div>
       </section>
+
+      <DailyComboBanner combo={predictionsQuery.data?.combo ?? null} />
 
       <section className="space-y-4">
         <div>

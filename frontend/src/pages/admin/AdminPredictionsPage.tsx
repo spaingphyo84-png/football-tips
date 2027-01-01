@@ -19,6 +19,7 @@ const TIP_TYPES: TipType[] = [
   'BTTS_YES',
   'BTTS_NO',
   'ASIAN_HANDICAP',
+  'DOUBLE_CHANCE',
 ];
 
 interface FormValues {

@@ -145,6 +145,18 @@ const en: Record<string, string> = {
   'tipType.BTTS_YES': 'Both teams to score',
   'tipType.BTTS_NO': 'Not both to score',
   'tipType.ASIAN_HANDICAP': 'Body handicap',
+  'tipType.DOUBLE_CHANCE': 'Double Chance',
+  'home.combo.badge': 'အပိုင် ၃ ပွဲတွဲ မောင်း',
+  'home.combo.title': "Today's 3-Fold Safe Combo",
+  'home.combo.subtitle': 'The 3 highest-probability picks of the day — Double Chance and clear favorites.',
+  'home.combo.leg': 'Leg {n}',
+  'home.combo.dcLabel': 'Double Chance',
+  'home.combo.vipBanker': 'VIP Banker Leg',
+  'home.combo.lockedHint': 'Leg 3 is locked for VIP members only.',
+  'home.combo.unlockLeg3': 'Unlock 3rd Leg (VIP)',
+  'home.combo.combinedOdds': 'Combined Odds',
+  'home.combo.hitChance': 'Est. combined hit chance: {rate}%',
+  'home.combo.missingLeg': 'Next fixture loading',
 
   'history.title': 'Track record',
   'history.subtitle': 'Transparent results from every published prediction.',
@@ -295,6 +307,15 @@ const en: Record<string, string> = {
     'This deletes all pre-V2 screenshot/OCR-era settled data before today (today\'s live slate is preserved). Continue?',
   'admin.maintenance.resetOcrDone':
     'Removed {predictions} legacy OCR-era prediction(s) across {matches} match(es). Track Record now reflects the V2 engine.',
+  'admin.maintenance.purgePre2027': 'Purge Pre-2027 Legacy Settlements',
+  'admin.maintenance.purgingPre2027': 'Purging pre-2027 legacy data…',
+  'admin.maintenance.purgePre2027Confirm':
+    'This permanently deletes all settled predictions (and empty matches) played before 2027-01-01 so Track Record reflects live-system results only. Continue?',
+  'admin.maintenance.purgePre2027Done':
+    'Purged {predictions} pre-2027 legacy settled prediction(s) across {matches} match(es). Track Record updated.',
+  'admin.maintenance.purgePre2027None':
+    'No pre-2027 legacy settled predictions remain. Track Record is already clean.',
+  'admin.maintenance.purgePre2027Error': 'Pre-2027 cleanup failed: {message}',
   'admin.health.title': 'System & DB Health',
   'admin.health.subtitle': 'Row counts, last auto-sync, and last DB cleanup.',
   'admin.health.matches': 'Matches',
@@ -638,6 +659,18 @@ const my: Record<string, string> = {
   'tipType.BTTS_YES': 'နှစ်သင်းစလုံး ဂိုးသွင်း',
   'tipType.BTTS_NO': 'နှစ်သင်းစလုံး ဂိုးမသွင်း',
   'tipType.ASIAN_HANDICAP': 'ဘော ဟန်ဒီကက်',
+  'tipType.DOUBLE_CHANCE': 'Double Chance (1X/X2)',
+  'home.combo.badge': 'အပိုင် ၃ ပွဲတွဲ မောင်း',
+  'home.combo.title': 'ယနေ့ ၃ ပွဲတွဲ မောင်းမူ အသေခံဆုံး',
+  'home.combo.subtitle': 'အနိုင်ရနိုင်ခြေ အမြင့်ဆုံး ရွေးချယ်မှုများ (Double Chance နှင့် အသေချာ အနိုင်ရ) ၃ ပွဲ စုပေါင်းထားသည်။',
+  'home.combo.leg': 'ပွဲ {n}',
+  'home.combo.dcLabel': 'Double Chance',
+  'home.combo.vipBanker': 'VIP အဓိကပွဲ (Banker Leg)',
+  'home.combo.lockedHint': 'ပွဲ ၃ အတွက် အသေးစိတ်ကို VIP အဖွဲ့ဝင်များသာ ကြည့်ရှုနိုင်ပါသည်။',
+  'home.combo.unlockLeg3': 'ပွဲ ၃ ကြည့်ရန် (VIP)',
+  'home.combo.combinedOdds': 'ပေါင်းစပ်အကြောင်းတန်း (Combined Odds)',
+  'home.combo.hitChance': 'ခန့်မှန်းအနိုင်နှုန်း: {rate}%',
+  'home.combo.missingLeg': 'နောက်ထပ်ပွဲကို စောင့်ဆိုင်းနေပါသည်',
 
   'history.title': 'မှတ်တမ်း',
   'history.subtitle': 'ထုတ်ဝေခဲ့သော အကြံပြုချက်တိုင်း၏ ပွင့်လင်းသော ရလဒ်များ။',
@@ -788,6 +821,15 @@ const my: Record<string, string> = {
     'ဤအချက်သည် ယနေ့မတိုင်မီ ယခင် V2 မတိုင်မီ screenshot/OCR အဆင့် အချက်အလက်များအားလုံးကို ဖျက်ပစ်မည် (ယနေ့ ပွဲအသက်ဝင်များကို သိမ်းထားမည်)။ ဆက်လုပ်မည်လား?',
   'admin.maintenance.resetOcrDone':
     '{matches} ပွဲမှ Legacy OCR အကြံပြုချက် {predictions} ခုကို ဖယ်ရှားပြီးပါပြီ။ မှတ်တမ်းသည် V2 အင်ဂျင်ကို ရောင်ပြန်ဟပ်နေပါပြီ။',
+  'admin.maintenance.purgePre2027': '2027 ခုနှစ်မတိုင်မီ အချက်အလက်ဟောင်းများ ဖယ်ရှားရန်',
+  'admin.maintenance.purgingPre2027': '2027 မတိုင်မီ အချက်အလက်များ ဖယ်ရှားနေသည်…',
+  'admin.maintenance.purgePre2027Confirm':
+    '2027-01-01 မတိုင်မီ ကစားထားသော အဖြေထွက် အကြံပြုချက်ဟောင်းများ အားလုံးကို အပြီးတိုင် ဖျက်ပစ်မည်ဖြစ်သည်။ ဆက်လုပ်မည်လား?',
+  'admin.maintenance.purgePre2027Done':
+    '{matches} ပွဲမှ 2027 မတိုင်မီ အကြံပြုချက်ဟောင်း {predictions} ခုကို ဖယ်ရှားပြီးပါပြီ။',
+  'admin.maintenance.purgePre2027None':
+    '2027 မတိုင်မီ အကြံပြုချက်ဟောင်းများ မကျန်တော့ပါ။',
+  'admin.maintenance.purgePre2027Error': '2027 မတိုင်မီ အချက်အလက် ဖယ်ရှားမှု မအောင်မြင်ပါ: {message}',
   'admin.health.title': 'စနစ်နှင့် ဒေတာဘေ့စ် ကျန်းမာရေး',
   'admin.health.subtitle': 'အတန်းအရေအတွက်၊ နောက်ဆုံး Auto-Sync နှင့် နောက်ဆုံး ဒေတာဘေ့စ် ရှင်းလင်းချိန်။',
   'admin.health.matches': 'ပွဲများ',

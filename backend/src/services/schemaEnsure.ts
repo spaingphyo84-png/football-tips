@@ -1,5 +1,6 @@
 import { prisma } from '../lib/prisma';
 import { env } from '../config/env';
+import { purgePre2027LegacySettlements } from './autoDailySlate';
 
 const COLUMN_STATEMENTS = [
   'ALTER TABLE "Prediction" ADD COLUMN IF NOT EXISTS "intlHomeOdds" DOUBLE PRECISION',
@@ -71,4 +72,33 @@ export function ensurePredictionInternationalColumns(): Promise<void> {
 
   ensurePromise = guarded;
   return guarded;
+}
+
+let legacyCleanupStarted = false;
+
+export function runPre2027LegacyCleanupOnce(): Promise<void> {
+  if (
+    legacyCleanupStarted ||
+    env.nodeEnv === 'test' ||
+    String(process.env.DATABASE_URL ?? env.databaseUrl).startsWith('file:')
+  ) {
+    return Promise.resolve();
+  }
+  legacyCleanupStarted = true;
+
+  return Promise.race([
+    purgePre2027LegacySettlements({ dryRun: false }).then((result) => {
+      if (result.deletedPredictions > 0) {
+        console.info(
+          `[schemaEnsure] Purged ${result.deletedPredictions} pre-2027 legacy prediction(s) across ${result.deletedMatches} match(es).`
+        );
+      }
+    }),
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 15_000);
+      if (typeof timer.unref === 'function') timer.unref();
+    }),
+  ]).catch((err) => {
+    console.warn('[schemaEnsure] Pre-2027 cleanup skipped:', (err as Error)?.message ?? err);
+  });
 }
