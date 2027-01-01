@@ -45,6 +45,7 @@ interface ResetOcrResponse {
 interface Pre2027CleanupResponse {
   summary?: {
     cutoff?: string;
+    scope?: 'pre_2027' | 'all_settled';
     dryRun?: boolean;
     matchedPredictions?: number;
     deletedPredictions?: number;

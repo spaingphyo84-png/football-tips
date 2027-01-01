@@ -737,8 +737,18 @@ export async function resetLegacyOcrStats(now: Date = new Date()): Promise<Reset
 export const PRE_2027_CUTOFF_ISO = '2027-01-01T00:00:00.000Z';
 export const PRE_2027_CUTOFF = new Date(PRE_2027_CUTOFF_ISO);
 
+export const SETTLED_RESULT_STATUSES = [
+  'WIN',
+  'HALF_WIN',
+  'LOSS',
+  'HALF_LOSS',
+  'PUSH',
+  'VOID',
+] as const;
+
 export interface Pre2027CleanupSummary {
   cutoff: string;
+  scope: 'pre_2027' | 'all_settled';
   dryRun: boolean;
   matchedPredictions: number;
   deletedPredictions: number;
@@ -747,13 +757,25 @@ export interface Pre2027CleanupSummary {
 }
 
 export async function purgePre2027LegacySettlements(
-  options: { dryRun?: boolean; includePending?: boolean } = {}
+  options: {
+    dryRun?: boolean;
+    includePending?: boolean;
+    allSettled?: boolean;
+    now?: Date;
+  } = {}
 ): Promise<Pre2027CleanupSummary> {
   const dryRun = options.dryRun === true;
-  const where: any = {
-    match: { kickoff: { lt: PRE_2027_CUTOFF } },
-    ...(options.includePending ? {} : { resultStatus: { not: 'PENDING' } }),
-  };
+  const allSettled = options.allSettled === true;
+  const now = options.now ?? new Date();
+  const cutoffIso = allSettled ? now.toISOString() : PRE_2027_CUTOFF_ISO;
+  const scope: Pre2027CleanupSummary['scope'] = allSettled ? 'all_settled' : 'pre_2027';
+
+  const where: any = allSettled
+    ? { resultStatus: { in: [...SETTLED_RESULT_STATUSES] } }
+    : {
+        match: { kickoff: { lt: PRE_2027_CUTOFF } },
+        ...(options.includePending ? {} : { resultStatus: { not: 'PENDING' } }),
+      };
 
   const legacyRows = await prisma.prediction.findMany({
     where,
@@ -763,15 +785,21 @@ export async function purgePre2027LegacySettlements(
   const matchIds = [...new Set(legacyRows.map((row) => row.matchId))];
 
   if (dryRun || !predictionIds.length) {
+    const notes = allSettled
+      ? dryRun
+        ? `${predictionIds.length} currently settled legacy prediction(s) eligible for purge (all settled statuses up to ${cutoffIso}; PENDING matches preserved).`
+        : 'No currently settled legacy predictions to purge; stats are already reset.'
+      : dryRun
+        ? `${predictionIds.length} pre-2027 legacy settled prediction(s) eligible for purge (before ${PRE_2027_CUTOFF_ISO}).`
+        : 'No pre-2027 legacy settled predictions to purge.';
     return {
-      cutoff: PRE_2027_CUTOFF_ISO,
+      cutoff: cutoffIso,
+      scope,
       dryRun,
       matchedPredictions: predictionIds.length,
       deletedPredictions: 0,
       deletedMatches: 0,
-      notes: dryRun
-        ? `${predictionIds.length} pre-2027 legacy settled prediction(s) eligible for purge (before ${PRE_2027_CUTOFF_ISO}).`
-        : 'No pre-2027 legacy settled predictions to purge.',
+      notes,
     };
   }
 
@@ -783,14 +811,17 @@ export async function purgePre2027LegacySettlements(
   ]);
 
   return {
-    cutoff: PRE_2027_CUTOFF_ISO,
+    cutoff: cutoffIso,
+    scope,
     dryRun: false,
     matchedPredictions: legacyRows.length,
     deletedPredictions: deletedPredictions.count,
     deletedMatches: deletedMatches.count,
-    notes:
-      `Purged ${deletedPredictions.count} pre-2027 legacy settled prediction(s) across ` +
-      `${deletedMatches.count} match(es) before ${PRE_2027_CUTOFF_ISO}.`,
+    notes: allSettled
+      ? `Purged ${deletedPredictions.count} currently settled legacy prediction(s) across ` +
+        `${deletedMatches.count} match(es) up to ${cutoffIso}; active PENDING matches preserved and track record reset to zero.`
+      : `Purged ${deletedPredictions.count} pre-2027 legacy settled prediction(s) across ` +
+        `${deletedMatches.count} match(es) before ${PRE_2027_CUTOFF_ISO}.`,
   };
 }
 

@@ -2100,7 +2100,7 @@ predictionsRouter.post('/reset-legacy-ocr', authenticate, requireRole('ADMIN'), 
 predictionsRouter.post('/cleanup-pre-2027', authenticate, requireRole('ADMIN'), async (req, res) => {
   try {
     const dryRun = req.query.dryRun === 'true' || req.body?.dryRun === true;
-    const summary = await purgePre2027LegacySettlements({ dryRun });
+    const summary = await purgePre2027LegacySettlements({ dryRun, allSettled: true });
     res.json({ summary });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });

@@ -167,7 +167,7 @@ describe('DOUBLE_CHANCE settlement & pre-2027 cleanup', () => {
     ).toEqual({ outcome: 'LOSS', profitUnits: -1 });
   });
 
-  it('enforces admin-only cleanup, dry-run, and purges pre-2027 rows while keeping 2027+', async () => {
+  it('enforces admin-only access and keeps direct startup pre-2027 purge scoped to pre-2027 kickoffs', async () => {
     const guestRes = await request(app).post('/api/predictions/cleanup-pre-2027').send({});
     expect(guestRes.status).toBe(401);
 
@@ -192,18 +192,10 @@ describe('DOUBLE_CHANCE settlement & pre-2027 cleanup', () => {
       bodySelection: 'HOME',
       isFree: true,
     });
-    expect(prePrediction.tipType).toBe('DOUBLE_CHANCE');
-
-    const settle = await request(app)
-      .patch(`/api/matches/${prePrediction.match.id}/result`)
-      .set('Authorization', `Bearer ${admin}`)
-      .send({ homeScore: 1, awayScore: 1 });
-    expect(settle.status).toBe(200);
-    expect(settle.body.prediction?.resultStatus ?? 'WIN').toBeTruthy();
-
-    const updatedPre = await prisma.prediction.findUnique({ where: { id: prePrediction.id } });
-    expect(updatedPre?.resultStatus).toBe('WIN');
-    expect(updatedPre?.profitUnits).toBe(1);
+    await prisma.prediction.update({
+      where: { id: prePrediction.id },
+      data: { resultStatus: 'WIN', profitUnits: 1, settledAt: new Date('2026-05-10T15:00:00Z') },
+    });
 
     const keepLeague = `Keep2027Test ${stamp}`;
     leagues.push(keepLeague);
@@ -220,33 +212,145 @@ describe('DOUBLE_CHANCE settlement & pre-2027 cleanup', () => {
       data: { resultStatus: 'WIN', profitUnits: 1, settledAt: new Date('2027-03-10T15:00:00Z') },
     });
 
+    const directDry = await purgePre2027LegacySettlements({ dryRun: true });
+    expect(directDry.scope).toBe('pre_2027');
+    expect(directDry.cutoff).toBe(PRE_2027_CUTOFF_ISO);
+    expect(directDry.matchedPredictions).toBeGreaterThanOrEqual(1);
+
+    const directReal = await purgePre2027LegacySettlements({ dryRun: false });
+    expect(directReal.deletedPredictions).toBeGreaterThanOrEqual(1);
+    expect(await prisma.prediction.findUnique({ where: { id: prePrediction.id } })).toBeNull();
+    expect(await prisma.match.findUnique({ where: { id: prePrediction.match.id } })).toBeNull();
+    expect(await prisma.prediction.findUnique({ where: { id: keepPrediction.id } })).not.toBeNull();
+
+    const afterDirect = await purgePre2027LegacySettlements({ dryRun: true });
+    expect(afterDirect.matchedPredictions).toBe(0);
+  });
+
+  it('POST /cleanup-pre-2027 deletes ALL settled predictions, keeps PENDING/LIVE, and resets stats to zero', async () => {
+    const stamp = Date.now();
+    const leaguesForTest = [0, 1, 2, 3, 4].map((i) => `AllSettledPurge ${stamp} ${i}`);
+    leagues.push(...leaguesForTest);
+
+    const oldWin = await createPrediction(admin, {
+      league: leaguesForTest[0],
+      homeTeam: `Old Win H ${stamp}`,
+      awayTeam: `Old Win A ${stamp}`,
+      kickoff: '2026-06-10T13:00:00.000Z',
+      tipType: 'HOME_WIN',
+      isFree: true,
+    });
+    await prisma.prediction.update({
+      where: { id: oldWin.id },
+      data: { resultStatus: 'WIN', profitUnits: 1, settledAt: new Date('2026-06-10T15:00:00Z') },
+    });
+
+    const vipLoss = await createPrediction(admin, {
+      league: leaguesForTest[1],
+      homeTeam: `Vip Loss H ${stamp}`,
+      awayTeam: `Vip Loss A ${stamp}`,
+      kickoff: '2027-01-01T08:00:00.000Z',
+      tipType: 'HOME_WIN',
+      isFree: false,
+    });
+    await prisma.prediction.update({
+      where: { id: vipLoss.id },
+      data: {
+        resultStatus: 'LOSS',
+        profitUnits: -1,
+        settledAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
+      },
+    });
+
+    const legacyHalfLoss = await createPrediction(admin, {
+      league: leaguesForTest[2],
+      homeTeam: `Half Loss H ${stamp}`,
+      awayTeam: `Half Loss A ${stamp}`,
+      kickoff: '2026-11-01T13:00:00.000Z',
+      tipType: 'HOME_WIN',
+      isFree: false,
+    });
+    await prisma.prediction.update({
+      where: { id: legacyHalfLoss.id },
+      data: { resultStatus: 'HALF_LOSS', profitUnits: -0.5, settledAt: null },
+    });
+
+    const pendingFuture = await createPrediction(admin, {
+      league: leaguesForTest[3],
+      homeTeam: `Pending Future H ${stamp}`,
+      awayTeam: `Pending Future A ${stamp}`,
+      kickoff: new Date(Date.now() + 6 * 3600 * 1000).toISOString(),
+      tipType: 'HOME_WIN',
+      isFree: false,
+    });
+
+    const livePending = await createPrediction(admin, {
+      league: leaguesForTest[4],
+      homeTeam: `Live Pending H ${stamp}`,
+      awayTeam: `Live Pending A ${stamp}`,
+      kickoff: new Date(Date.now() - 30 * 60 * 1000).toISOString(),
+      tipType: 'HOME_WIN',
+      isFree: true,
+    });
+    await prisma.match.update({
+      where: { id: livePending.match.id },
+      data: { status: 'LIVE' },
+    });
+
+    const beforeStats = await request(app).get('/api/predictions/stats');
+    expect(beforeStats.status).toBe(200);
+    expect(beforeStats.body.overall.settled).toBeGreaterThanOrEqual(3);
+    expect(beforeStats.body.vip.settled).toBeGreaterThanOrEqual(2);
+
     const dryRun = await request(app)
       .post('/api/predictions/cleanup-pre-2027')
       .set('Authorization', `Bearer ${admin}`)
       .send({ dryRun: true });
     expect(dryRun.status).toBe(200);
-    expect(dryRun.body.summary.cutoff).toBe(PRE_2027_CUTOFF_ISO);
-    expect(dryRun.body.summary.matchedPredictions).toBeGreaterThanOrEqual(1);
-    expect(await prisma.prediction.findUnique({ where: { id: prePrediction.id } })).not.toBeNull();
+    expect(dryRun.body.summary.scope).toBe('all_settled');
+    expect(dryRun.body.summary.deletedPredictions).toBe(0);
+    expect(dryRun.body.summary.matchedPredictions).toBeGreaterThanOrEqual(3);
+    expect(await prisma.prediction.findUnique({ where: { id: oldWin.id } })).not.toBeNull();
 
     const realRun = await request(app)
       .post('/api/predictions/cleanup-pre-2027')
       .set('Authorization', `Bearer ${admin}`)
       .send({ dryRun: false });
     expect(realRun.status).toBe(200);
-    expect(realRun.body.summary.deletedPredictions).toBeGreaterThanOrEqual(1);
+    expect(realRun.body.summary.deletedPredictions).toBeGreaterThanOrEqual(3);
 
-    expect(await prisma.prediction.findUnique({ where: { id: prePrediction.id } })).toBeNull();
-    expect(await prisma.match.findUnique({ where: { id: prePrediction.match.id } })).toBeNull();
-    expect(await prisma.prediction.findUnique({ where: { id: keepPrediction.id } })).not.toBeNull();
+    expect(await prisma.prediction.findUnique({ where: { id: oldWin.id } })).toBeNull();
+    expect(await prisma.prediction.findUnique({ where: { id: vipLoss.id } })).toBeNull();
+    expect(await prisma.prediction.findUnique({ where: { id: legacyHalfLoss.id } })).toBeNull();
+    expect(await prisma.match.findUnique({ where: { id: oldWin.match.id } })).toBeNull();
+
+    const remainingSettled = await prisma.prediction.count({
+      where: { resultStatus: { in: ['WIN', 'HALF_WIN', 'LOSS', 'HALF_LOSS', 'PUSH', 'VOID'] } },
+    });
+    expect(remainingSettled).toBe(0);
+
+    const keptFuture = await prisma.prediction.findUnique({ where: { id: pendingFuture.id } });
+    expect(keptFuture?.resultStatus).toBe('PENDING');
+    const keptLive = await prisma.prediction.findUnique({
+      where: { id: livePending.id },
+      include: { match: true },
+    });
+    expect(keptLive?.resultStatus).toBe('PENDING');
+    expect(keptLive?.match.status).toBe('LIVE');
+
+    const afterStats = await request(app).get('/api/predictions/stats');
+    expect(afterStats.status).toBe(200);
+    for (const bucket of [afterStats.body.overall, afterStats.body.vip, afterStats.body.free]) {
+      expect(bucket.settled).toBe(0);
+      expect(bucket.winRate).toBe(0);
+      expect(bucket.roi).toBe(0);
+      expect(bucket.profitUnits).toBe(0);
+    }
+    expect(afterStats.body.overall.pending).toBeGreaterThanOrEqual(2);
 
     const history = await request(app).get('/api/predictions/history');
     expect(history.status).toBe(200);
-    expect(history.body.predictions.some((p: any) => p.id === prePrediction.id)).toBe(false);
-    expect(history.body.predictions.some((p: any) => p.id === keepPrediction.id)).toBe(true);
-
-    const directDry = await purgePre2027LegacySettlements({ dryRun: true });
-    expect(directDry.matchedPredictions).toBe(0);
+    expect(history.body.predictions).toEqual([]);
   });
 });
 

@@ -312,13 +312,13 @@ const en: Record<string, string> = {
   'admin.maintenance.resetOcrDone':
     'Removed {predictions} legacy OCR-era prediction(s) across {matches} match(es). Track Record now reflects the V2 engine.',
   'admin.maintenance.purgePre2027': 'Purge Pre-2027 Legacy Settlements',
-  'admin.maintenance.purgingPre2027': 'Purging pre-2027 legacy data…',
+  'admin.maintenance.purgingPre2027': 'Purging settled legacy data…',
   'admin.maintenance.purgePre2027Confirm':
-    'This permanently deletes all settled predictions (and empty matches) played before 2027-01-01 so Track Record reflects live-system results only. Continue?',
+    'This permanently deletes ALL currently settled legacy predictions (and their empty matches) up to now so Win Rate, VIP Win Rate, ROI, and Profit reset to zero for 2027. Active PENDING/LIVE matches are NOT touched. Continue?',
   'admin.maintenance.purgePre2027Done':
-    'Purged {predictions} pre-2027 legacy settled prediction(s) across {matches} match(es). Track Record updated.',
+    'Purged {predictions} settled legacy prediction(s) across {matches} match(es). Win Rate, ROI and Profit reset to 0; PENDING matches preserved.',
   'admin.maintenance.purgePre2027None':
-    'No pre-2027 legacy settled predictions remain. Track Record is already clean.',
+    'No currently settled legacy predictions remain. Win Rate, ROI and Profit are already at zero.',
   'admin.maintenance.purgePre2027Error': 'Pre-2027 cleanup failed: {message}',
   'admin.health.title': 'System & DB Health',
   'admin.health.subtitle': 'Row counts, last auto-sync, and last DB cleanup.',
@@ -830,13 +830,13 @@ const my: Record<string, string> = {
   'admin.maintenance.resetOcrDone':
     '{matches} ပွဲမှ Legacy OCR အကြံပြုချက် {predictions} ခုကို ဖယ်ရှားပြီးပါပြီ။ မှတ်တမ်းသည် V2 အင်ဂျင်ကို ရောင်ပြန်ဟပ်နေပါပြီ။',
   'admin.maintenance.purgePre2027': '2027 ခုနှစ်မတိုင်မီ အချက်အလက်ဟောင်းများ ဖယ်ရှားရန်',
-  'admin.maintenance.purgingPre2027': '2027 မတိုင်မီ အချက်အလက်များ ဖယ်ရှားနေသည်…',
+  'admin.maintenance.purgingPre2027': 'အပြီးသတ်ပြီး အကြံပြုချက်ဟောင်းများ ဖယ်ရှားနေသည်…',
   'admin.maintenance.purgePre2027Confirm':
-    '2027-01-01 မတိုင်မီ ကစားထားသော အဖြေထွက် အကြံပြုချက်ဟောင်းများ အားလုံးကို အပြီးတိုင် ဖျက်ပစ်မည်ဖြစ်သည်။ ဆက်လုပ်မည်လား?',
+    'လက်ရှိ အဖြေထွက် (Settled) အကြံပြုချက်ဟောင်းများ အားလုံးကို အပြီးတိုင် ဖျက်ပစ်ပြီး Win Rate၊ VIP Win Rate၊ ROI နှင့် Profit ကို 0 သို့ ပြန်သတ်မှတ်မည်ဖြစ်သည်။ ဆိုင်း (PENDING/LIVE) ပွဲများ မထိခိုက်ပါ။ ဆက်လုပ်မည်လား?',
   'admin.maintenance.purgePre2027Done':
-    '{matches} ပွဲမှ 2027 မတိုင်မီ အကြံပြုချက်ဟောင်း {predictions} ခုကို ဖယ်ရှားပြီးပါပြီ။',
+    '{matches} ပွဲမှ အဖြေထွက် အကြံပြုချက်ဟောင်း {predictions} ခုကို ဖယ်ရှားပြီးပါပြီ။ Win Rate နှင့် ROI ကို 0 သို့ ပြန်သတ်မှတ်ပြီး ဆိုင်းပွဲများ မထိခိုက်စေပါ။',
   'admin.maintenance.purgePre2027None':
-    '2027 မတိုင်မီ အကြံပြုချက်ဟောင်းများ မကျန်တော့ပါ။',
+    'အဖြေထွက် အကြံပြုချက်ဟောင်း မကျန်တော့ပါ။ Win Rate နှင့် ROI ကို 0 ဖြစ်နေပါပြီ။',
   'admin.maintenance.purgePre2027Error': '2027 မတိုင်မီ အချက်အလက် ဖယ်ရှားမှု မအောင်မြင်ပါ: {message}',
   'admin.health.title': 'စနစ်နှင့် ဒေတာဘေ့စ် ကျန်းမာရေး',
   'admin.health.subtitle': 'အတန်းအရေအတွက်၊ နောက်ဆုံး Auto-Sync နှင့် နောက်ဆုံး ဒေတာဘေ့စ် ရှင်းလင်းချိန်။',
