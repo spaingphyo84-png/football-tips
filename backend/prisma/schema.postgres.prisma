@@ -124,6 +124,15 @@ model Prediction {
   // "OVER" | "UNDER"
   goalTotalSide   String?
 
+  // International 1X2 decimal odds (from bookmaker consensus or null when derived on read).
+  intlHomeOdds    Float?
+  intlDrawOdds    Float?
+  intlAwayOdds    Float?
+  intlOddsSource  String?
+  // Half-time goals for HT/FT settlement (nullable when HT score is unavailable).
+  htHomeScore     Int?
+  htAwayScore     Int?
+
   // "PENDING" | "WIN" | "HALF_WIN" | "LOSS" | "HALF_LOSS" | "PUSH" | "VOID"
   resultStatus String    @default("PENDING")
   profitUnits  Float?

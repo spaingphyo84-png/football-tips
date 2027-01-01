@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Request, Response, Router } from 'express';
 import { body, param } from 'express-validator';
 import { prisma } from '../../lib/prisma';
 import { isVipActive, optionalAuth, requireRole, authenticate, requireSystemOrAdmin } from '../../middleware/auth';
@@ -39,6 +39,21 @@ import {
   SLATE_MIN_ACTIVE_MATCHES,
 } from '../../services/autoDailySlate';
 import { runResultCheck as syncResults } from '../../services/autoSettlement';
+import {
+  computeMarketWinRates,
+  extractConsensusOneXTwo,
+  gradeBtts,
+  gradeDoubleChance,
+  gradeHtFt,
+  isMyanmarHitStatus,
+  normalizeBttsCode,
+  normalizeDoubleChanceCode,
+  normalizeHtFtCode,
+  normalizeSpecialMarketType,
+  resolveActualGoals,
+  resolveInternationalOdds,
+} from '../../utils/marketGrading';
+import { enrichHistoryMarketData } from '../../services/internationalOddsEnrichment';
 
 export const predictionsRouter = Router();
 
@@ -438,6 +453,71 @@ function normalizeOddsPayload(input: any, partial: boolean): { fields: OddsField
   return { fields };
 }
 
+function optionalDecimalOdds(value: unknown): number | null {
+  if (value === undefined || value === null || value === '') return null;
+  const num = typeof value === 'string' ? Number(value.trim()) : Number(value);
+  if (!Number.isFinite(num) || num <= 1 || num >= 1000) return NaN;
+  return Math.round(num * 100) / 100;
+}
+
+function normalizeSpecialAndIntlFields(
+  input: any,
+  partial: boolean
+): { fields: Record<string, unknown>; error?: string } {
+  const fields: Record<string, unknown> = {};
+  const has = (key: string) => Object.prototype.hasOwnProperty.call(input, key);
+  const firstDefined = (...keys: string[]) => {
+    for (const key of keys) if (has(key)) return input[key];
+    return undefined;
+  };
+
+  const dc = firstDefined('specialDoubleChance', 'doubleChance');
+  if (!partial || dc !== undefined) {
+    fields.specialDoubleChance = dc == null || String(dc).trim() === '' ? null : String(dc).trim();
+  }
+  const btts = firstDefined('specialBtts', 'btts');
+  if (!partial || btts !== undefined) {
+    fields.specialBtts = btts == null || String(btts).trim() === '' ? null : String(btts).trim();
+  }
+  const htFt = firstDefined('specialHtFt', 'htFt');
+  if (!partial || htFt !== undefined) {
+    fields.specialHtFt = htFt == null || String(htFt).trim() === '' ? null : String(htFt).trim();
+  }
+
+  const bestRaw = firstDefined('bestSpecialMarketType', 'bestSpecialMarket');
+  if (bestRaw !== undefined) {
+    fields.bestSpecialMarketType =
+      bestRaw == null || String(bestRaw).trim() === ''
+        ? null
+        : (normalizeSpecialMarketType(bestRaw) ?? String(bestRaw).trim().toUpperCase());
+  }
+  if (has('bestSpecialMarketPick')) {
+    fields.bestSpecialMarketPick =
+      input.bestSpecialMarketPick == null || String(input.bestSpecialMarketPick).trim() === ''
+        ? null
+        : String(input.bestSpecialMarketPick).trim();
+  }
+
+  const oddsObj = input.odds1x2 ?? input.internationalOdds ?? {};
+  const homeOdds = optionalDecimalOdds(firstDefined('intlHomeOdds', 'homeOdds') ?? oddsObj.home);
+  const drawOdds = optionalDecimalOdds(firstDefined('intlDrawOdds', 'drawOdds') ?? oddsObj.draw);
+  const awayOdds = optionalDecimalOdds(firstDefined('intlAwayOdds', 'awayOdds') ?? oddsObj.away);
+  if (Number.isNaN(homeOdds) || Number.isNaN(drawOdds) || Number.isNaN(awayOdds)) {
+    return { fields, error: 'International 1X2 decimal odds must be numbers greater than 1' };
+  }
+  const touchedHome = has('intlHomeOdds') || has('homeOdds') || oddsObj.home !== undefined;
+  const touchedDraw = has('intlDrawOdds') || has('drawOdds') || oddsObj.draw !== undefined;
+  const touchedAway = has('intlAwayOdds') || has('awayOdds') || oddsObj.away !== undefined;
+  if (!partial || touchedHome) fields.intlHomeOdds = homeOdds;
+  if (!partial || touchedDraw) fields.intlDrawOdds = drawOdds;
+  if (!partial || touchedAway) fields.intlAwayOdds = awayOdds;
+  if (fields.intlHomeOdds != null && fields.intlDrawOdds != null && fields.intlAwayOdds != null) {
+    fields.intlOddsSource = 'bookmaker';
+  }
+
+  return { fields };
+}
+
 interface PreparedImportItem {
   vipEligible?: boolean;
   match: { league: string; homeTeam: string; awayTeam: string; kickoff: Date };
@@ -462,6 +542,10 @@ interface PreparedImportItem {
     goalGoalLine?: number | null;
     goalModifierPct?: number | null;
     goalTotalSide?: string | null;
+    intlHomeOdds?: number | null;
+    intlDrawOdds?: number | null;
+    intlAwayOdds?: number | null;
+    intlOddsSource?: string | null;
   };
 }
 
@@ -529,6 +613,20 @@ function preparePublishItem(raw: any, index: number): PreparedImportItem {
   const specialDoubleChance = typeof raw?.specialDoubleChance === 'string' && raw.specialDoubleChance.trim() ? raw.specialDoubleChance.trim() : (typeof raw?.doubleChance === 'string' && raw.doubleChance.trim() ? raw.doubleChance.trim() : null);
   const specialBtts = typeof raw?.specialBtts === 'string' && raw.specialBtts.trim() ? raw.specialBtts.trim() : (typeof raw?.btts === 'string' && raw.btts.trim() ? raw.btts.trim() : null);
   const specialHtFt = typeof raw?.specialHtFt === 'string' && raw.specialHtFt.trim() ? raw.specialHtFt.trim() : (typeof raw?.htFt === 'string' && raw.htFt.trim() ? raw.htFt.trim() : null);
+  const consensusOneXTwo = extractConsensusOneXTwo(raw?.marketConsensus);
+  const explicitHome = optionalDecimalOdds(raw?.intlHomeOdds ?? raw?.homeOdds ?? raw?.odds1x2?.home);
+  const explicitDraw = optionalDecimalOdds(raw?.intlDrawOdds ?? raw?.drawOdds ?? raw?.odds1x2?.draw);
+  const explicitAway = optionalDecimalOdds(raw?.intlAwayOdds ?? raw?.awayOdds ?? raw?.odds1x2?.away);
+  const hasExplicitOneXTwo =
+    explicitHome != null && !Number.isNaN(explicitHome) &&
+    explicitDraw != null && !Number.isNaN(explicitDraw) &&
+    explicitAway != null && !Number.isNaN(explicitAway);
+  const intlOdds = hasExplicitOneXTwo
+    ? { home: explicitHome, draw: explicitDraw, away: explicitAway }
+    : consensusOneXTwo;
+  const normalizedBestType = bestSpecialMarketType
+    ? (normalizeSpecialMarketType(bestSpecialMarketType) ?? bestSpecialMarketType)
+    : null;
 
   return {
     vipEligible,
@@ -540,11 +638,15 @@ function preparePublishItem(raw: any, index: number): PreparedImportItem {
       analysis,
       predictedScore,
       recommendedPick,
-      bestSpecialMarketType,
+      bestSpecialMarketType: normalizedBestType,
       bestSpecialMarketPick,
       specialDoubleChance,
       specialBtts,
       specialHtFt,
+      intlHomeOdds: intlOdds?.home ?? null,
+      intlDrawOdds: intlOdds?.draw ?? null,
+      intlAwayOdds: intlOdds?.away ?? null,
+      intlOddsSource: intlOdds ? (hasExplicitOneXTwo ? 'bookmaker' : 'consensus') : null,
       isFree,
       ...fields,
       bodySelection,
@@ -740,6 +842,7 @@ async function prepareAutoPublishItems(
           bodySelection: bodyOddsRaw ? alignedSelection : undefined,
           goalTotalRaw: goalTotalRaw ?? undefined,
           goalTotalSide: goalTotalRaw ? alignedGoalSide : undefined,
+          marketConsensus: (draft as any)?.marketConsensus ?? raw?.marketConsensus ?? null,
         },
         index
       )
@@ -1231,9 +1334,120 @@ predictionsRouter.get('/teasers', optionalAuth, async (req, res) => {
   });
 });
 
-// Public historical tips log (settled only). VIP pick details stay hidden
-// unless the caller is an active VIP/Admin, exactly like the live feed.
-predictionsRouter.get('/history', optionalAuth, async (req, res) => {
+function nonEmptyText(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function serializeHistoryPrediction(prediction: any, canViewFull: boolean) {
+  const locked = !prediction.isFree && !canViewFull;
+  const inferred = inferSpecialMarkets(prediction);
+
+  const bestType =
+    normalizeSpecialMarketType(prediction.bestSpecialMarketType) ??
+    normalizeSpecialMarketType(inferred.bestSpecialMarketType) ??
+    'DOUBLE_CHANCE';
+  const bestPickRaw = nonEmptyText(prediction.bestSpecialMarketPick);
+
+  const dcSource =
+    nonEmptyText(prediction.specialDoubleChance) ??
+    (normalizeDoubleChanceCode(bestPickRaw) ? bestPickRaw : null) ??
+    inferred.specialDoubleChance;
+  const bttsSource =
+    nonEmptyText(prediction.specialBtts) ??
+    (normalizeBttsCode(bestPickRaw) ? bestPickRaw : null) ??
+    inferred.specialBtts;
+  const htFtSource =
+    nonEmptyText(prediction.specialHtFt) ??
+    (normalizeHtFtCode(bestPickRaw) ? bestPickRaw : null) ??
+    inferred.specialHtFt;
+
+  const doubleChance = normalizeDoubleChanceCode(dcSource) ?? '1X';
+  const btts = normalizeBttsCode(bttsSource) ?? 'No';
+  const htFt = normalizeHtFtCode(htFtSource) ?? '1/1';
+
+  const specialDoubleChance = nonEmptyText(prediction.specialDoubleChance) ?? inferred.specialDoubleChance;
+  const specialBtts = nonEmptyText(prediction.specialBtts) ?? inferred.specialBtts;
+  const specialHtFt = normalizeHtFtCode(prediction.specialHtFt) ?? htFt;
+  const bestSpecialMarketPick =
+    bestPickRaw ??
+    (bestType === 'BTTS'
+      ? `BTTS: ${btts === 'Yes' ? 'Yes (GG)' : 'No (NG)'}`
+      : bestType === 'HT_FT'
+        ? `HT/FT: ${htFt}`
+        : specialDoubleChance);
+
+  const { home: actualHomeGoals, away: actualAwayGoals } = resolveActualGoals(prediction.match);
+  const doubleChanceHit = gradeDoubleChance(doubleChance, actualHomeGoals, actualAwayGoals);
+  const bttsHit = gradeBtts(btts, actualHomeGoals, actualAwayGoals);
+  const htFtHit = gradeHtFt(
+    htFt,
+    prediction.htHomeScore ?? null,
+    prediction.htAwayScore ?? null,
+    actualHomeGoals,
+    actualAwayGoals
+  );
+  const bestSpecialMarketHit =
+    bestType === 'BTTS' ? bttsHit : bestType === 'HT_FT' ? htFtHit : doubleChanceHit;
+
+  const intl = resolveInternationalOdds(prediction);
+
+  return {
+    id: prediction.id,
+    match: prediction.match,
+    tipType: prediction.tipType,
+    tip: locked ? null : prediction.tip,
+    confidence: prediction.confidence,
+    predictedScore: locked ? null : prediction.predictedScore,
+    recommendedPick: locked ? null : prediction.recommendedPick,
+    specialDoubleChance,
+    specialBtts,
+    specialHtFt,
+    bestSpecialMarketType: bestType,
+    bestSpecialMarketPick,
+    bestSpecialMarket: bestType,
+    doubleChance,
+    btts,
+    htFt,
+    doubleChanceHit,
+    bttsHit,
+    htFtHit,
+    bestSpecialMarketHit,
+    myanmarHit: isMyanmarHitStatus(prediction.resultStatus),
+    actualHomeGoals,
+    actualAwayGoals,
+    halfTimeHomeGoals: prediction.htHomeScore ?? null,
+    halfTimeAwayGoals: prediction.htAwayScore ?? null,
+    internationalOdds: intl.odds,
+    odds1x2: intl.odds,
+    homeOdds: intl.odds.home,
+    drawOdds: intl.odds.draw,
+    awayOdds: intl.odds.away,
+    internationalOddsSource: intl.source,
+    impliedProbabilities: intl.impliedProbabilities,
+    internationalImplied: intl.impliedProbabilities,
+    isFree: prediction.isFree,
+    isVip: !prediction.isFree,
+    isBanker: prediction.isBanker,
+    isSuperBanker: Boolean(prediction.isSuperBanker),
+    isSkipped: prediction.isSkipped,
+    displayOrder: prediction.displayOrder ?? 0,
+    locked,
+    publishedAt: prediction.publishedAt,
+    bodyOddsRaw: locked ? null : prediction.bodyOddsRaw,
+    bodyGoalLine: locked ? null : prediction.bodyGoalLine,
+    bodyModifierPct: locked ? null : prediction.bodyModifierPct,
+    bodySelection: locked ? null : prediction.bodySelection,
+    goalTotalRaw: locked ? null : prediction.goalTotalRaw,
+    goalGoalLine: locked ? null : prediction.goalGoalLine,
+    goalModifierPct: locked ? null : prediction.goalModifierPct,
+    goalTotalSide: locked ? null : prediction.goalTotalSide,
+    resultStatus: prediction.resultStatus,
+    profitUnits: prediction.profitUnits,
+    settledAt: prediction.settledAt,
+  };
+}
+
+async function handleHistoryRequest(req: Request, res: Response): Promise<void> {
   const canViewFull = isVipActive(req.user);
   const predictions = await prisma.prediction.findMany({
     where: {
@@ -1245,37 +1459,21 @@ predictionsRouter.get('/history', optionalAuth, async (req, res) => {
     take: 100,
   });
 
+  await enrichHistoryMarketData(predictions).catch(() => undefined);
+  const rows = predictions.map((prediction) => serializeHistoryPrediction(prediction, canViewFull));
+
   res.json({
     canViewFull,
-    predictions: predictions.map((prediction) => {
-      const locked = !prediction.isFree && !canViewFull;
-      return {
-        id: prediction.id,
-        match: prediction.match,
-        tipType: prediction.tipType,
-        tip: locked ? null : prediction.tip,
-        confidence: prediction.confidence,
-        predictedScore: locked ? null : prediction.predictedScore,
-        recommendedPick: locked ? null : prediction.recommendedPick,
-        isFree: prediction.isFree,
-        isVip: !prediction.isFree,
-        isBanker: prediction.isBanker,
-        isSuperBanker: Boolean((prediction as any).isSuperBanker),
-        isSkipped: prediction.isSkipped,
-        displayOrder: prediction.displayOrder ?? 0,
-        locked,
-        publishedAt: prediction.publishedAt,
-        bodyOddsRaw: locked ? null : prediction.bodyOddsRaw,
-        bodySelection: locked ? null : prediction.bodySelection,
-        goalTotalRaw: locked ? null : prediction.goalTotalRaw,
-        goalTotalSide: locked ? null : prediction.goalTotalSide,
-        resultStatus: prediction.resultStatus,
-        profitUnits: prediction.profitUnits,
-        settledAt: prediction.settledAt,
-      };
-    }),
+    marketWinRates: computeMarketWinRates(rows),
+    predictions: rows,
   });
-});
+}
+
+// Public historical tips log (settled only). VIP Myanmar pick details stay hidden
+// unless the caller is an active VIP/Admin. Special markets (DC/BTTS/HT-FT) and
+// international 1X2 odds are public so visitors can verify accuracy on every row.
+predictionsRouter.get('/history', optionalAuth, handleHistoryRequest);
+predictionsRouter.get('/track-record', optionalAuth, handleHistoryRequest);
 
 // Admin-only review queue for risky/skipped matches (legacy). New auto-sync publishes all as FREE/VIP.
 predictionsRouter.get('/skipped', authenticate, requireRole('ADMIN'), async (_req, res) => {
@@ -1847,6 +2045,11 @@ predictionsRouter.post(
       res.status(400).json({ error });
       return;
     }
+    const { fields: marketFields, error: marketError } = normalizeSpecialAndIntlFields(req.body, false);
+    if (marketError) {
+      res.status(400).json({ error: marketError });
+      return;
+    }
 
     if (req.body.tipType === 'ASIAN_HANDICAP' && (!fields.bodyOddsRaw || !fields.bodySelection)) {
       res.status(400).json({
@@ -1893,6 +2096,7 @@ predictionsRouter.post(
         recommendedPick: req.body.recommendedPick ?? null,
         isFree,
         ...fields,
+        ...marketFields,
         match: matchConnect,
       },
       include: { match: true },
@@ -1931,6 +2135,11 @@ predictionsRouter.patch(
       res.status(400).json({ error });
       return;
     }
+    const { fields: marketFields, error: marketError } = normalizeSpecialAndIntlFields(req.body, true);
+    if (marketError) {
+      res.status(400).json({ error: marketError });
+      return;
+    }
 
     const effectiveTipType = req.body.tipType ?? existing.tipType;
     const effectiveBodyRaw =
@@ -1947,7 +2156,7 @@ predictionsRouter.patch(
       return;
     }
 
-    const data: any = { ...fields };
+    const data: any = { ...fields, ...marketFields };
     for (const key of [
       'tipType',
       'tip',

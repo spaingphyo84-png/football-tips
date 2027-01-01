@@ -115,6 +115,20 @@ export interface PredictionTeaser {
   locked: boolean;
 }
 
+export interface InternationalOneXTwoOdds {
+  home: number;
+  draw: number;
+  away: number;
+}
+
+export interface MarketWinRates {
+  all: number;
+  vip: number;
+  doubleChance: number;
+  btts: number;
+  myanmarOdds: number;
+}
+
 export interface HistoryPrediction {
   id: string;
   match: Match;
@@ -124,15 +138,45 @@ export interface HistoryPrediction {
   analysis?: string;
   predictedScore?: string | null;
   recommendedPick?: string | null;
+  specialDoubleChance?: string | null;
+  specialBtts?: string | null;
+  specialHtFt?: string | null;
+  bestSpecialMarketType?: string | null;
+  bestSpecialMarketPick?: string | null;
+  bestSpecialMarket?: 'DOUBLE_CHANCE' | 'BTTS' | 'HT_FT' | string;
+  doubleChance?: '1X' | 'X2' | '12' | string;
+  btts?: 'Yes' | 'No' | string;
+  htFt?: string;
+  doubleChanceHit?: boolean | null;
+  bttsHit?: boolean | null;
+  htFtHit?: boolean | null;
+  bestSpecialMarketHit?: boolean | null;
+  myanmarHit?: boolean | null;
+  actualHomeGoals?: number | null;
+  actualAwayGoals?: number | null;
+  halfTimeHomeGoals?: number | null;
+  halfTimeAwayGoals?: number | null;
+  internationalOdds?: InternationalOneXTwoOdds;
+  odds1x2?: InternationalOneXTwoOdds;
+  homeOdds?: number;
+  drawOdds?: number;
+  awayOdds?: number;
+  internationalOddsSource?: 'bookmaker' | 'consensus' | 'derived' | string;
+  impliedProbabilities?: { home: number; draw: number; away: number };
   isFree: boolean;
   isVip?: boolean;
   isBanker?: boolean;
+  isSuperBanker?: boolean;
   isSkipped?: boolean;
   displayOrder?: number;
   publishedAt: string;
   bodyOddsRaw: string | null;
+  bodyGoalLine?: number | null;
+  bodyModifierPct?: number | null;
   bodySelection: 'HOME' | 'AWAY' | null;
   goalTotalRaw: string | null;
+  goalGoalLine?: number | null;
+  goalModifierPct?: number | null;
   goalTotalSide: 'OVER' | 'UNDER' | null;
   resultStatus: ResultStatus;
   profitUnits: number | null;
@@ -219,6 +263,12 @@ export interface ImportedDraftMatch extends ImportedMatch {
   predictedScore?: string;
   recommendedPick?: string;
   draftProvider?: string;
+  marketConsensus?: unknown;
+  specialDoubleChance?: string | null;
+  specialBtts?: string | null;
+  specialHtFt?: string | null;
+  bestSpecialMarketType?: string | null;
+  bestSpecialMarketPick?: string | null;
 }
 
 export interface ImportExtractionResult {

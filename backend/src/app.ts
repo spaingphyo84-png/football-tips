@@ -9,6 +9,7 @@ import { predictionsRouter } from './modules/predictions/predictions.routes';
 import { usersRouter } from './modules/users/users.routes';
 import { settingsRouter } from './modules/settings/settings.routes';
 import { adminRouter } from './modules/admin/admin.routes';
+import { ensurePredictionInternationalColumns } from './services/schemaEnsure';
 
 export function createApp() {
   const app = express();
@@ -20,6 +21,13 @@ export function createApp() {
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok' });
   });
+
+  app.use(
+    ['/api/predictions', '/api/matches', '/api/admin'],
+    (_req, _res, next) => {
+      ensurePredictionInternationalColumns().then(() => next(), () => next());
+    }
+  );
 
   app.use('/api/auth', authRouter);
   app.use('/api/plans', plansRouter);

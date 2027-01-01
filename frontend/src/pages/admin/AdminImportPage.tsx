@@ -160,6 +160,10 @@ function BulkImportPanel() {
           bodySelection: match.bodySelection ?? '',
           goalTotalRaw: match.goalTotalRaw ?? '',
           goalTotalSide: match.goalTotalSide ?? '',
+          marketConsensus: match.marketConsensus ?? undefined,
+          specialDoubleChance: match.specialDoubleChance ?? undefined,
+          specialBtts: match.specialBtts ?? undefined,
+          specialHtFt: match.specialHtFt ?? undefined,
         })),
       });
     },
@@ -206,6 +210,12 @@ function BulkImportPanel() {
           bodySelection: bodyOddsRaw ? row.bodySelection ?? '' : '',
           goalTotalRaw: goalTotalRaw ?? '',
           goalTotalSide: goalTotalRaw ? row.goalTotalSide ?? '' : '',
+          marketConsensus: row.marketConsensus ?? undefined,
+          specialDoubleChance: row.specialDoubleChance ?? undefined,
+          specialBtts: row.specialBtts ?? undefined,
+          specialHtFt: row.specialHtFt ?? undefined,
+          bestSpecialMarketType: row.bestSpecialMarketType ?? undefined,
+          bestSpecialMarketPick: row.bestSpecialMarketPick ?? undefined,
         };
       });
       return api.post<{ count: number }>('/api/predictions/import/publish', { items, manualTiering: true });
